@@ -15,7 +15,7 @@ import { useNavigation, useRoute, type RouteProp } from '@react-navigation/nativ
 
 import { formatMoney, ZERO, type Paise } from '../../core/models/money';
 import type { Bill, CustomerBalance, Payment } from '../../core/models/types';
-import { listBillsForCustomer } from '../../core/repositories/billRepo';
+import { deleteBill, listBillsForCustomer } from '../../core/repositories/billRepo';
 import { findCustomerByName, getCustomerBalance } from '../../core/repositories/customerRepo';
 import { deletePayment, listPayments, recordPayment } from '../../core/repositories/paymentRepo';
 import { feedback } from '../../core/services/feedback';
@@ -37,6 +37,7 @@ import {
   Section,
   spacing,
   StatTile,
+  SwipeRow,
 } from '../../design';
 
 /** Accepts an id from the rebuilt screens, or a name from the legacy History screen. */
@@ -72,6 +73,8 @@ export default function LedgerScreen() {
   const [paymentSheet, setPaymentSheet] = useState(false);
   const [settleBill, setSettleBill] = useState<Bill | null>(null);
   const [removing, setRemoving] = useState<Payment | null>(null);
+  /** A bill swiped away on this screen, awaiting confirmation. */
+  const [removingBill, setRemovingBill] = useState<Bill | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -174,6 +177,31 @@ export default function LedgerScreen() {
       Alert.alert('Could not remove', 'Please try again.');
     }
   }, [removing, load]);
+
+  /**
+   * Delete a bill from the ledger.
+   *
+   * Always asks. Unlike a payment — which is one number the shop can retype —
+   * a bill carries its items, its labour and its freight, and there is no undo
+   * for it here. Deleting is also the only thing that makes a bill never have
+   * happened: archiving hides it from balances but leaves the sale in the
+   * Dashboard, which is usually what the shop actually wants.
+   */
+  const handleRemoveBill = useCallback(async () => {
+    if (removingBill === null) return;
+    const bill = removingBill;
+    setRemovingBill(null);
+
+    try {
+      await deleteBill(bill.id);
+      feedback.deleted();
+      await load();
+    } catch (err) {
+      console.warn('[ledger] delete bill failed:', err);
+      feedback.rejected();
+      Alert.alert('Could not remove', 'The bill was not deleted. Please try again.');
+    }
+  }, [removingBill, load]);
 
   const buildStatement = useCallback(() => {
     if (balance === null) return null;
@@ -362,7 +390,11 @@ export default function LedgerScreen() {
         contentContainerStyle={styles.list}
         ListHeaderComponent={
           <Section title="Bills & payments" style={styles.listHeader}>
-            <View />
+            {/* The gesture is invisible otherwise — the same reason the Vehicle
+                screen had to say so about its trips. */}
+            <AppText variant="caption" tone="muted">
+              Swipe a row left to delete it.
+            </AppText>
           </Section>
         }
         ListEmptyComponent={
@@ -374,7 +406,21 @@ export default function LedgerScreen() {
         }
         renderItem={({ item, index }) => (
           <Card padded={false} style={index > 0 ? styles.rowSpacing : undefined}>
+            {/*
+              Swipe left to delete, the same gesture and the same side as the
+              Bills list — a shop that has learned it there should not have to
+              learn something else here. Tapping still opens what it always did
+              (settle the bill, or remove the payment), so nothing is
+              gesture-only.
+            */}
             {item.kind === 'bill' ? (
+              <SwipeRow
+                rightAction={{
+                  label: 'Delete',
+                  icon: 'delete-outline',
+                  tone: 'danger',
+                  onPress: () => setRemovingBill(item.bill),
+                }}>
               <ListRow
                 icon="file-document-outline"
                 title={`Bill · ${displayDate(item.date)}`}
@@ -384,7 +430,15 @@ export default function LedgerScreen() {
                 showChevron={false}
                 onPress={() => setSettleBill(item.bill)}
               />
+              </SwipeRow>
             ) : (
+              <SwipeRow
+                rightAction={{
+                  label: 'Delete',
+                  icon: 'delete-outline',
+                  tone: 'danger',
+                  onPress: () => setRemoving(item.payment),
+                }}>
               <ListRow
                 icon={item.payment.direction === 'received' ? 'cash-check' : 'cash-refund'}
                 title={item.payment.direction === 'received' ? 'Payment received' : 'Paid out'}
@@ -395,6 +449,7 @@ export default function LedgerScreen() {
                 showChevron={false}
                 onPress={() => setRemoving(item.payment)}
               />
+              </SwipeRow>
             )}
           </Card>
         )}
@@ -424,6 +479,23 @@ export default function LedgerScreen() {
         icon="cash-check"
         onConfirm={handleSettleBill}
         onCancel={() => setSettleBill(null)}
+      />
+
+      <ConfirmSheet
+        visible={removingBill !== null}
+        title="Delete this bill?"
+        message={
+          removingBill === null
+            ? ''
+            : `The bill dated ${displayDate(removingBill.billDate)} for ${formatMoney(
+                removingBill.grandTotal,
+              )} will be removed permanently, along with its items. This customer's balance and your sales figures will both change. Payments already recorded are not deleted.`
+        }
+        confirmLabel="Delete"
+        destructive
+        icon="delete-outline"
+        onConfirm={handleRemoveBill}
+        onCancel={() => setRemovingBill(null)}
       />
 
       <ConfirmSheet

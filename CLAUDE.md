@@ -1911,3 +1911,102 @@ same property the shop's upgrade path depends on.
   `@react-native-picker/picker`. Charts are drawn with Views and
   `react-native-svg`. Removing them should cut the download substantially, which
   matters when the build reaches the shop over WhatsApp.
+
+### 🐞 The APK shipped FOUR ABIs, and was double the size it should be
+
+`buildTypes.release.ndk.abiFilters` said `arm64-v8a, armeabi-v7a`. The APK
+contained **arm64-v8a, armeabi-v7a, x86 AND x86_64** and weighed 122 MB. `x86`
+was never named anywhere in `build.gradle`, so this was not stale output from an
+emulator build — it was never being filtered at all.
+
+**`ndk.abiFilters` only governs native code AGP builds ITSELF.** Libraries that
+arrive prebuilt inside AAR dependencies — which is almost every `.so` here — are
+copied straight through by `mergeNativeLibs`. Confirmed by listing
+`build/intermediates/merged_native_libs/release/*/out/lib/`: the merge step was
+producing all four before packaging ever ran.
+
+Two separate mechanisms were needed, because they own different libraries:
+
+| Owner | Controlled by |
+|---|---|
+| Third-party AAR libs (op-sqlite, reanimated, svg, …) | `packagingOptions.jniLibs.excludes` in `app/build.gradle` |
+| **React Native's own** (`libreactnative.so`, `libhermes.so`, `libjsi.so`, …) | **`reactNativeArchitectures` in `gradle.properties`** |
+
+The first alone took the APK to 85 MB and left 6 files per x86 ABI — RN's core,
+21 MB of it, which `packagingOptions` did not touch. Both together:
+
+**122 MB → 64 MB**, `x86: 0 files, x86_64: 0 files`.
+
+`packagingOptions` is not per-build-type, so **the `-PemulatorAbi=1` flag now
+decides the target for every build type in the invocation**, and an emulator
+build needs both flags:
+
+```
+./gradlew.bat assembleRelease                                        → arm64-v8a + armeabi-v7a
+./gradlew.bat assembleRelease -PemulatorAbi=1 -PreactNativeArchitectures=x86_64  → x86_64
+```
+
+Check what actually shipped, every time — the config is not evidence:
+
+```
+for a in arm64-v8a armeabi-v7a x86 x86_64; do
+  echo "$a: $(unzip -l app-release.apk "lib/$a/*" | tail -1 | awk '{print $2}') files"
+done
+```
+
+### Location became a field with a list, not chips
+
+The shop asked for it to work like the customer-name box. The chip row took a
+band of screen whether or not a delivery was involved, and could only ever offer
+the five places on the list.
+
+- **A CONTAINS match, unlike customer names** — the list is five entries long so
+  there is nothing to bury, and typing "mhow" should find "Naya Mhow". Customer
+  names stay a PREFIX match, where "v" matching every name with a v anywhere
+  would drown the intended one.
+- **Anything typed is still accepted.** Older bills carry "Moira",
+  "Chandrakona", "Ghatal", and those places are real.
+- Verified on device: typing `mhow` offered **Naya Mhow** (with "Mhow" itself
+  correctly dropped as an exact match), and picking it filled the field.
+
+### Swipe left to delete in the Ledger
+
+Same gesture, same side and same component as the Bills list — a shop that has
+learned it there should not have to learn something else here. Both row kinds
+swipe: a payment (which already had a tap-to-remove flow) and a **bill**, which
+had no delete on this screen at all.
+
+- **Both still ask.** A bill carries its items, labour and freight and has no
+  undo here; the sheet says the balance AND the sales figures will change, and
+  that payments already recorded are not deleted.
+- Tapping still does what it always did — settle the bill, remove the payment —
+  so nothing became gesture-only.
+- Verified on device: swiped a ₹50,200 bill off Sk Traders' ledger →
+  **3 bills → 2, billed ₹3,58,935 → ₹3,08,735, balance ₹1,39,860 → ₹89,660.**
+  Both figures moved by exactly the bill's total.
+
+### No, the seed data does not ship
+
+Asked directly, and worth recording because it is checkable rather than a
+promise. The seeded database lives only in the emulator's app-private storage;
+it was installed with `run-as`, never through the build.
+
+```
+unzip -l app-release.apk | grep -iE "\.db|\.sqlite|RKStorage|seed"   → nothing
+```
+
+A fresh install starts empty. On the shop's tablet the app opens on THEIR data,
+because installing over the top preserves `/data/data/com.billing/`.
+
+### Sound on the emulator
+
+`dumpsys audio` confirms the app's SoundPool now registers as
+`usage=USAGE_MEDIA`, and the instrumented build proved `play` reaches SoundPool
+with `loaded=true`. What that does NOT prove is audibility: an emulator only
+makes noise if its audio is routed to the host, and this AVD's media volume sits
+at **5 of 15**.
+
+**Vibration cannot be tested on an emulator at all.** There is no motor. It
+reports `hasVibrator() == true` and produces nothing, which is precisely the
+false-confidence case the Settings capability line exists to expose on real
+hardware.

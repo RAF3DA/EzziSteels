@@ -121,6 +121,7 @@ export default function BillingScreen() {
         // has already decided both, so the pickers must not re-open behind it.
         setPickedCustomerId(customer?.id ?? null);
         setSuggestions([]);
+        setLocationPicked(true);
         // The inline fields hold their own text, so seed them from the bill too.
         setFreightText(bill.freight === 0 ? '' : String(bill.freight / 100));
         setOldBalanceText(bill.oldBalance === 0 ? '' : String(bill.oldBalance / 100));
@@ -141,6 +142,8 @@ export default function BillingScreen() {
   const [suggestions, setSuggestions] = useState<Customer[]>([]);
   /** Set when a suggestion was tapped, so the list does not reappear over it. */
   const [pickedCustomerId, setPickedCustomerId] = useState<string | null>(null);
+  /** The same, for the delivery location list. */
+  const [locationPicked, setLocationPicked] = useState(true);
   // Kept as text so a half-typed "12." survives; the draft holds the parsed value.
   const [freightText, setFreightText] = useState('');
   const [oldBalanceText, setOldBalanceText] = useState('');
@@ -219,19 +222,26 @@ export default function BillingScreen() {
   const types = useMemo(() => typesForMode(draft.mode), [draft.mode]);
 
   /**
-   * The fixed list, plus whatever this bill already says.
+   * Places matching what has been typed, offered under the field.
    *
-   * Bills written before the list existed carry free text — "Moira", "Chandrakona" —
-   * and those places are real. Without this the chip row showed nothing selected
-   * while the caption underneath named a destination, and saving the bill again
-   * would have quietly dropped it. A location the shop once entered is not
-   * invalid just because it is not on today's list.
+   * Same shape as the customer-name box on purpose: a row of chips took a band
+   * of screen whether or not a delivery was involved, and it could only ever
+   * offer the five places on the list. Typing filters, and anything typed is
+   * still accepted — bills written before the list existed carry "Moira",
+   * "Chandrakona", "Ghatal", and those places are real.
+   *
+   * A CONTAINS match here, unlike customer names: the list is five entries
+   * long, so there is nothing to bury, and "mhow" should find "Naya Mhow".
    */
-  const locationOptions = useMemo(() => {
-    const current = draft.location.trim();
-    const known: readonly string[] = DELIVERY_LOCATIONS;
-    return current !== '' && !known.includes(current) ? [...known, current] : known;
-  }, [draft.location]);
+  const locationMatches = useMemo(() => {
+    const typed = draft.location.trim().toLowerCase();
+    if (locationPicked) return [];
+    const matches = DELIVERY_LOCATIONS.filter(
+      place => typed === '' || place.toLowerCase().includes(typed),
+    );
+    // Drop an exact hit — it is already in the box, so the row would do nothing.
+    return matches.filter(place => place.toLowerCase() !== typed);
+  }, [draft.location, locationPicked]);
   const { totals } = draft;
 
   const invoiceData = useCallback(
@@ -788,32 +798,37 @@ export default function BillingScreen() {
           and tapping the chosen place again clears it. Add new places to
           DELIVERY_LOCATIONS in config/rates.ts.
         */}
-        <View>
-          <AppText variant="label" tone="secondary">
-            Delivery location · जगह
-          </AppText>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            keyboardShouldPersistTaps="always"
-            contentContainerStyle={styles.typeRow}>
-            {locationOptions.map(place => (
-              <Button
-                key={place}
-                label={place}
-                variant={draft.location === place ? 'primary' : 'secondary'}
-                size="medium"
-                fullWidth={false}
-                onPress={() => draft.setLocation(draft.location === place ? '' : place)}
-              />
+        <TextField
+          label="Delivery location · जगह"
+          value={draft.location}
+          onChangeText={text => {
+            setLocationPicked(false);
+            draft.setLocation(text);
+          }}
+          onFocus={() => setLocationPicked(false)}
+          placeholder="Where the goods are going"
+          autoCapitalize="words"
+          helper="Optional — leave blank for a counter sale."
+        />
+        {locationMatches.length > 0 ? (
+          <Card padded={false}>
+            {locationMatches.map((place, index) => (
+              <React.Fragment key={place}>
+                {index > 0 ? <Divider inset /> : null}
+                <ListRow
+                  icon="map-marker-outline"
+                  title={place}
+                  onPress={() => {
+                    draft.setLocation(place);
+                    setLocationPicked(true);
+                    feedback.itemAdded();
+                  }}
+                  showChevron={false}
+                />
+              </React.Fragment>
             ))}
-          </ScrollView>
-          <AppText variant="caption" tone="muted">
-            {draft.location === ''
-              ? 'Optional — leave blank for a counter sale.'
-              : `Delivering to ${draft.location} · tap again to clear.`}
-          </AppText>
-        </View>
+          </Card>
+        ) : null}
       </Section>
 
       {/* ── The bill ─────────────────────────────────────────────────── */}
@@ -936,6 +951,8 @@ export default function BillingScreen() {
               draft.clearAll();
               setFreightText('');
               setOldBalanceText('');
+              setLocationPicked(true);
+              setPickedCustomerId(null);
             },
           },
           { label: 'Stay on this bill', onPress: () => setSaved(null) },
@@ -953,6 +970,8 @@ export default function BillingScreen() {
           draft.clearAll();
           setFreightText('');
           setOldBalanceText('');
+          setLocationPicked(true);
+          setPickedCustomerId(null);
           setConfirmClear(false);
         }}
         onCancel={() => setConfirmClear(false)}

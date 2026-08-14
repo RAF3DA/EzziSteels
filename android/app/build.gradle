@@ -39,6 +39,28 @@ def releaseAbis = emulatorOnly ? ["x86_64"] : ["arm64-v8a", "armeabi-v7a"]
 // Debug additionally carries x86_64, because that is what the emulator runs.
 def debugAbis = emulatorOnly ? ["x86_64"] : ["arm64-v8a", "armeabi-v7a", "x86_64"]
 
+// 🐞 `ndk.abiFilters` DOES NOT FILTER LIBRARIES THAT ARRIVE INSIDE AAR
+// DEPENDENCIES, and almost every .so in this app does.
+//
+// abiFilters governs code AGP builds itself. Native libraries shipped prebuilt
+// inside a dependency are copied straight through by `mergeNativeLibs`, so the
+// release APK carried arm64-v8a, armeabi-v7a, x86 AND x86_64 — four ABIs —
+// while `buildTypes.release.ndk.abiFilters` said two, and weighed 122 MB. Note
+// that x86 was never named anywhere in this file: it was not stale output from
+// an emulator build, it was never being filtered at all.
+//
+// Verified with `unzip -l app-release.apk | grep -oE "lib/[a-z0-9_-]+/"` and by
+// listing `build/intermediates/merged_native_libs/release/*/out/lib/` — the
+// merge step itself was producing all four.
+//
+// packagingOptions IS applied to merged libraries, so the exclusion goes there.
+// It is not per-build-type, so the FLAG now decides the target for every build
+// type in the invocation: with -PemulatorAbi=1 you get x86_64, without it you
+// get the ARM pair. A debug build for the emulator therefore needs the flag too,
+// which it always should have — building ARM for an x86 emulator was never useful.
+def wantedAbis = (emulatorOnly ? ["x86_64"] : ["arm64-v8a", "armeabi-v7a"]) as Set
+def excludedAbis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"] - wantedAbis
+
 android {
     ndkVersion rootProject.ext.ndkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
@@ -55,12 +77,21 @@ android {
         // ⚠️ Keep in step with APP_VERSION in src/core/config/version.ts, which is
         // what Settings → About shows. Gradle cannot feed a value into the JS
         // bundle without a native module, so the two are changed together.
-        versionCode 5
-        versionName "2.3"
+        versionCode 6
+        versionName "2.4"
         // No `ndk { abiFilters }` here on purpose — see the note above the
         // android block. Anything declared here cannot be taken back out by a
         // build type.
     }
+    // The half of the ABI decision that abiFilters cannot make — see the note
+    // above `excludedAbis`. Without this the shop's APK is double the size and
+    // carries two architectures no Android tablet can run.
+    packagingOptions {
+        jniLibs {
+            excludes += excludedAbis.collect { "lib/${it}/**".toString() }
+        }
+    }
+
     signingConfigs {
         debug {
             storeFile file('debug.keystore')
