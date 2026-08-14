@@ -72,12 +72,48 @@ export const DEFAULT_BILL_HEADER = 'Quotations';
  * Still OPTIONAL — most counter sales are carried away by the customer, and
  * bills written before this existed have no location at all.
  */
+/*
+ * ⚠️ ONE SPELLING PER PLACE. That is the whole point of the list.
+ *
+ * The shop's own list arrived with three that already existed under a different
+ * spelling, and keeping both would have recreated by hand exactly what free text
+ * used to do by accident — two rows on the Vehicle screen for one village:
+ *
+ *   Bargonda   → Badgonda     (the shop's spelling wins)
+ *   Dongargoan → Dongergaon   (the shop's spelling wins)
+ *   Gawli Palasia             (same place, only the capital P differed)
+ *
+ * Nothing is lost by dropping the old spellings: a bill already carrying one is
+ * still shown and still saved, because the field accepts anything typed and
+ * `locationMatches` never filters out what a bill already says.
+ *
+ * Title Case throughout, so a list of two dozen entries reads as one list.
+ * Alphabetical, because with this many the field is searched rather than scanned.
+ */
 export const DELIVERY_LOCATIONS = [
-  'Bargonda',
-  'Dongargoan',
-  'Mhow',
-  'Naya Mhow',
+  'Ambachandan',
+  'Ashapura',
+  'Badgonda',
+  'Bassipipri',
+  'Bhatkhedi',
+  'Borekhedi',
+  'Dongergaon',
   'Gawli Palasia',
+  'Gujerkheda',
+  'Harniyakhedi',
+  'Harsola Bhagora',
+  'Jamli Jamnia',
+  'Khan Colony',
+  'Kishanganj',
+  'Koderia',
+  'Malviya Nagar',
+  'Mhow',
+  'Mhow Gaon',
+  'Mhow Market',
+  'Naya Mhow',
+  'Patalpani',
+  'Samarth Park',
+  'Sutarkhedi',
 ] as const;
 
 /** Whether an item type attracts loading/unloading labour. */

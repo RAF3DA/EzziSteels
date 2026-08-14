@@ -79,6 +79,9 @@ function normalizePhone(text: string): string | null {
   return /^[6-9]\d{9}$/.test(local) ? local : null;
 }
 
+/** How many places to offer at once. See `locationMatches`. */
+const LOCATION_SUGGESTIONS = 6;
+
 /** 'YYYY-MM-DD' — the format bills are stored under. Local time, never toISOString(). */
 function isoDate(d: Date): string {
   const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -235,12 +238,17 @@ export default function BillingScreen() {
    */
   const locationMatches = useMemo(() => {
     const typed = draft.location.trim().toLowerCase();
-    if (locationPicked) return [];
-    const matches = DELIVERY_LOCATIONS.filter(
-      place => typed === '' || place.toLowerCase().includes(typed),
-    );
+    // Nothing until a letter is typed. Offering all 23 the moment the field is
+    // focused put a slab of village names between Freight and the bill total on
+    // every bill, including the counter sales that have no delivery at all. One
+    // letter is enough to cut it to a few.
+    if (locationPicked || typed === '') return [];
+    const matches = DELIVERY_LOCATIONS.filter(place => place.toLowerCase().includes(typed));
     // Drop an exact hit — it is already in the box, so the row would do nothing.
-    return matches.filter(place => place.toLowerCase() !== typed);
+    // Capped, because the list is two dozen places now: focusing an empty field
+    // would otherwise push a card of every village between Freight and the bill
+    // total. Typing one letter narrows it well inside the cap.
+    return matches.filter(place => place.toLowerCase() !== typed).slice(0, LOCATION_SUGGESTIONS);
   }, [draft.location, locationPicked]);
   const { totals } = draft;
 
@@ -805,8 +813,7 @@ export default function BillingScreen() {
             setLocationPicked(false);
             draft.setLocation(text);
           }}
-          onFocus={() => setLocationPicked(false)}
-          placeholder="Where the goods are going"
+          placeholder="Start typing a place"
           autoCapitalize="words"
           helper="Optional — leave blank for a counter sale."
         />

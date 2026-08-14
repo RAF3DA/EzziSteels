@@ -2010,3 +2010,32 @@ at **5 of 15**.
 reports `hasVibrator() == true` and produces nothing, which is precisely the
 false-confidence case the Settings capability line exists to expose on real
 hardware.
+
+### The delivery list grew to 23, and suggestions now wait for a letter
+
+The shop sent their real list of villages. Three already existed under a
+different spelling, and keeping both would have recreated by hand exactly what
+free text used to do by accident — two rows on the Vehicle screen for one place:
+
+| Was | Now | Why |
+|---|---|---|
+| Bargonda | **Badgonda** | the shop's own spelling wins |
+| Dongargoan | **Dongergaon** | the shop's own spelling wins |
+| Gawli Palasia | Gawli Palasia | same place, only the capital P differed |
+
+**Dropping the old spellings loses nothing.** A bill already carrying one is
+still shown and still saved, because the field accepts anything typed and
+`locationMatches` never filters out what a bill already says. The seeded bills
+carry "Moira", "Chandrakona", "Ghatal" and a third spelling, "Dongargaon", and
+all of them still display.
+
+Title Case throughout and alphabetical, so two dozen entries read as one list
+and can be scanned.
+
+- **The list stays closed until a letter is typed.** Offering all 23 on focus put
+  a slab of village names between Freight and the bill total on every bill —
+  including the counter sales that have no delivery at all. Capped at 6 matches;
+  one letter is normally enough to get inside that.
+- Verified on device: focused and empty offers nothing; typing `kh` offers
+  **Bhatkhedi · Borekhedi · Gujerkheda · Harniyakhedi · Khan Colony** — the
+  contains match reaching the middle of a name, which a prefix match would miss.
