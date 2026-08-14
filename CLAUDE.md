@@ -2039,3 +2039,48 @@ and can be scanned.
 - Verified on device: focused and empty offers nothing; typing `kh` offers
   **Bhatkhedi · Borekhedi · Gujerkheda · Harniyakhedi · Khan Colony** — the
   contains match reaching the middle of a name, which a prefix match would miss.
+
+### 🐞 Slimming the APK broke `run-android`: "Billing keeps stopping"
+
+Narrowing `reactNativeArchitectures` in `gradle.properties` to the ARM pair is
+what took the release APK from 85 MB to 64 MB — and it also silently broke the
+command a developer types all day. `npx react-native run-android` builds a DEBUG
+APK using that same default, so it produced an emulator build with an **empty
+`lib/x86_64/`**. It installed happily and then died on launch:
+
+```
+java.lang.UnsatisfiedLinkError: dlopen failed: library "libop-sqlite.so" not found
+    at com.op.sqlite.OPSQLiteModule.<clinit>(OPSQLiteModule.kt:116)
+```
+
+Which the shop sees as "Billing keeps stopping", and which looks nothing at all
+like a build-configuration problem.
+
+**The property is back to all four ABIs, and the narrowing moved to the release
+COMMAND LINE**, where it cannot reach everyday work:
+
+```
+./gradlew.bat assembleRelease -PreactNativeArchitectures=armeabi-v7a,arm64-v8a
+./gradlew.bat assembleRelease -PemulatorAbi=1 -PreactNativeArchitectures=x86_64
+```
+
+**ABI selection needs BOTH flags because it is two mechanisms owning different
+libraries** — this is the thing to remember:
+
+| Owner | Flag |
+|---|---|
+| The app + its AAR dependencies (op-sqlite, reanimated, svg, …) | `-PemulatorAbi` → `abiFilters` + `packagingOptions` |
+| React Native's own core (`libreactnative.so`, `libhermes.so`, `libjsi.so`) | `-PreactNativeArchitectures` |
+
+Neither one alone is enough, and a default that is right for one build type is
+wrong for the other. **Diagnosing this from the device is one command** — the
+extracted library directory does not lie:
+
+```
+adb shell ls /data/app/*/com.billing-*/lib/x86_64/    → empty means this exact bug
+```
+
+Verified after the fix: `lib/x86_64/` in the emulator APK carries all 20 libraries
+including `libop-sqlite.so`, the app launches with **0 fatal exceptions**, and
+`[db] sqlite holds 10 bill(s), ₹2,11,380 outstanding` — the seeded data survived
+the reinstall, as an update should.

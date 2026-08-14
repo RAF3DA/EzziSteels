@@ -46,13 +46,34 @@ npm run typecheck         # tsc over src/
 ### Release build
 
 ```bash
-cd android && ./gradlew.bat assembleRelease
+cd android && ./gradlew.bat assembleRelease -PreactNativeArchitectures=armeabi-v7a,arm64-v8a
 ```
 
-→ `android/app/build/outputs/apk/release/app-release.apk` (arm64-v8a + armeabi-v7a).
+→ `android/app/build/outputs/apk/release/app-release.apk` (~64 MB, arm64-v8a +
+armeabi-v7a).
 
-For the x86_64 emulator, add `-PemulatorAbi=1` — without it the build spends
-~15 minutes per ARM ABI compiling code the emulator cannot run.
+For the x86_64 emulator:
+
+```bash
+cd android && ./gradlew.bat assembleRelease -PemulatorAbi=1 -PreactNativeArchitectures=x86_64
+```
+
+**Both flags are needed, and neither belongs in `gradle.properties`.** ABI
+selection is split across two mechanisms that own different libraries:
+`-PemulatorAbi` drives `abiFilters` and `packagingOptions` for the app and its
+AAR dependencies, while `-PreactNativeArchitectures` is the only thing that
+reaches React Native's own `libreactnative.so` and `libhermes.so`. Narrowing the
+latter in `gradle.properties` instead slims the APK but also breaks
+`npx react-native run-android`, which then installs an emulator APK with an empty
+`lib/x86_64/` and dies on launch with `library "libop-sqlite.so" not found`.
+
+Always check what actually shipped — the config is not evidence:
+
+```bash
+for a in arm64-v8a armeabi-v7a x86 x86_64; do
+  echo "$a: $(unzip -l app-release.apk "lib/$a/*" | tail -1 | awk '{print $2}') files"
+done
+```
 
 Bump `versionCode` / `versionName` in `android/app/build.gradle` **and**
 `src/core/config/version.ts` together on every build the shop installs. Settings
