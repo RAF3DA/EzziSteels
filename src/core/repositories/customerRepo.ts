@@ -36,6 +36,40 @@ export async function findCustomerByName(name: string, db: DB = getDb()): Promis
 }
 
 /**
+ * Customers whose name STARTS with what has been typed, best few first.
+ *
+ * This is the billing screen's autocomplete, and it exists to stop one customer
+ * becoming several. `normalized_name` is UNIQUE, so casing alone can no longer
+ * split an account — but "Vijay" and "Vijay Kumar" still can, and nothing warns
+ * the shop at the moment they type the second one. Showing the existing names
+ * while they type makes picking the one they already have the easiest option.
+ *
+ * A PREFIX match, deliberately, not a contains: the shop types the start of a
+ * name, and "v" offering every customer with a v anywhere in their name would
+ * bury the ones they meant. `LIKE 'x%'` is also the form SQLite can answer from
+ * the index on normalized_name.
+ */
+export async function searchCustomersByPrefix(
+  prefix: string,
+  limit = 6,
+  db: DB = getDb(),
+): Promise<Customer[]> {
+  const normalized = normalizeCustomerName(prefix);
+  if (normalized === '') return [];
+
+  // Escape the LIKE wildcards, or a customer named "100%" would match everything.
+  const escaped = normalized.replace(/[\\%_]/g, ch => `\\${ch}`);
+  const result = await db.execute(
+    `SELECT * FROM customers
+     WHERE normalized_name LIKE ? ESCAPE '\\'
+     ORDER BY name COLLATE NOCASE ASC
+     LIMIT ?`,
+    [`${escaped}%`, limit],
+  );
+  return result.rows.map(row => toCustomer(row as Row));
+}
+
+/**
  * The customer with this name, creating them if they are new.
  *
  * This is what the Billing screen calls when a bill is saved — the shop types a

@@ -10,7 +10,7 @@
 // bill in JS on each render.
 
 import React, { useCallback, useMemo, useState } from 'react';
-import { Alert, FlatList, StyleSheet, View } from 'react-native';
+import { Alert, FlatList, Linking, StyleSheet, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 
 import { formatMoney, ZERO, type Paise } from '../../core/models/money';
@@ -235,6 +235,31 @@ export default function LedgerScreen() {
       balance.due,
       balance.lastBillDate === null ? null : displayDate(balance.lastBillDate),
     );
+
+    /*
+     * Straight to THIS customer's WhatsApp chat when the shop has their number.
+     *
+     * The share sheet works, but it drops the shopkeeper into a contact picker
+     * to find a name they have already selected once on this screen — and
+     * picking the wrong Raju sends one customer another customer's balance.
+     * The number is the whole reason the billing screen now insists on one.
+     *
+     * `91` because every number here is Indian and stored as ten digits; the
+     * wa.me form is the documented one and works whether WhatsApp or WhatsApp
+     * Business is installed. Falls back to the share sheet when there is no
+     * number on file — bills written before this existed have none.
+     */
+    const phone = balance.customer.phone;
+    if (phone !== null && phone.trim() !== '') {
+      const url = `https://wa.me/91${phone.trim()}?text=${encodeURIComponent(message)}`;
+      try {
+        await Linking.openURL(url);
+        return;
+      } catch (err) {
+        // No WhatsApp installed, or it refused the link. The sheet still works.
+        console.warn('[ledger] could not open WhatsApp, falling back to share:', err);
+      }
+    }
 
     try {
       await shareText(message);

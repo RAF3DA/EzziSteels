@@ -47,8 +47,38 @@ export const CEMENT_TYPES = [
 
 export const HARDWARE_TYPES = ['B/W', 'Keel', 'Tape', 'Block', 'WaterProof'] as const;
 
-/** Letterheads the invoice can print under. */
+/**
+ * Letterheads the invoice can print under.
+ *
+ * ⚠️ The shop asked for the CHOICE to be removed from the billing screen and for
+ * everything to go out under Quotation, so `DEFAULT_BILL_HEADER` is what every
+ * new bill now uses and the picker is gone. The other two are kept here, and
+ * `invoice/template.ts` still renders whichever a bill was saved with — bills
+ * already issued under "Moira TMT" or "Z&H Steels" must keep their own
+ * letterhead when they are reprinted. Putting the picker back is a few lines.
+ */
 export const BILL_HEADERS = ['Moira TMT', 'Z&H Steels', 'Quotations'] as const;
+
+export const DEFAULT_BILL_HEADER = 'Quotations';
+
+/**
+ * The places the shop delivers to.
+ *
+ * A fixed list rather than free text, for the same reason customers became a
+ * table: typed by hand, "Mhow", "mhow" and "MHOW" are three destinations, and
+ * the Vehicle screen then reports three delivery runs where there were three
+ * trips to one place. Add to this list as the shop starts covering new ground.
+ *
+ * Still OPTIONAL — most counter sales are carried away by the customer, and
+ * bills written before this existed have no location at all.
+ */
+export const DELIVERY_LOCATIONS = [
+  'Bargonda',
+  'Dongargoan',
+  'Mhow',
+  'Naya Mhow',
+  'Gawli Palasia',
+] as const;
 
 /** Whether an item type attracts loading/unloading labour. */
 export function attractsLabour(type: string): boolean {

@@ -260,7 +260,13 @@ export function BillsView() {
 
       switch (id) {
         case 'edit':
-          navigation.navigate('Billing', { editBillId: bill.id });
+          // ⚠️ 'NewBill', not 'Billing'. The tab was renamed when the raised
+          // action button landed, and this call site kept the old name — so
+          // React Navigation was being asked for a route that does not exist,
+          // which it answers by doing NOTHING. No error, no crash: the sheet
+          // closed and the shop stayed on the list, which is exactly how it was
+          // reported. Route names are strings, so nothing checked this.
+          navigation.navigate('NewBill', { editBillId: bill.id });
           break;
         case 'paid':
           startMarkPaid(bill);

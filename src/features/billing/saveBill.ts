@@ -18,13 +18,15 @@ import { getDb } from '../../core/db';
 import type { Paise } from '../../core/models/money';
 import type { BillMode, BillWithItems } from '../../core/models/types';
 import { createBill, updateBill } from '../../core/repositories/billRepo';
-import { findOrCreateCustomer } from '../../core/repositories/customerRepo';
+import { findOrCreateCustomer, updateCustomerDetails } from '../../core/repositories/customerRepo';
 import type { PricedLine } from '../../core/services/pricing';
 
 export type SaveBillInput = {
   /** Set to update an existing bill instead of creating one. */
   billId?: string | null;
   customerName: string;
+  /** The customer's mobile, for WhatsApp reminders. Saved onto the customer. */
+  phone?: string | null;
   /** 'YYYY-MM-DD'. */
   billDate: string;
   mode: BillMode;
@@ -48,6 +50,25 @@ export type SaveBillInput = {
 export async function saveBill(input: SaveBillInput): Promise<BillWithItems> {
   const db = getDb();
   const customer = await findOrCreateCustomer(input.customerName, db);
+
+  /*
+   * The number belongs to the CUSTOMER, not to the bill — it is how the shop
+   * reaches them about any of their bills, so it is stored once on the account
+   * and every later bill for that customer prefills from it.
+   *
+   * Only written when the shop actually typed one, and only when it differs, so
+   * saving a bill can never blank a number that is already on file.
+   */
+  const phone = (input.phone ?? '').trim();
+  if (phone !== '' && phone !== customer.phone) {
+    try {
+      await updateCustomerDetails(customer.id, { phone, note: customer.note }, db);
+    } catch (err) {
+      // The bill is what matters. A number that failed to save can be retyped;
+      // a bill that failed to save is a sale the shop has no record of.
+      console.warn('[billing] could not save the customer phone:', err);
+    }
+  }
 
   const payload = {
     customerId: customer.id,

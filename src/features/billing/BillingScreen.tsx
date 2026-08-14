@@ -18,9 +18,11 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 
 import { getBill } from '../../core/repositories/billRepo';
-import { getCustomer } from '../../core/repositories/customerRepo';
+import { getCustomer, searchCustomersByPrefix } from '../../core/repositories/customerRepo';
+import type { Customer } from '../../core/models/types';
+import { normalizeCustomerName } from '../../core/models/customerName';
 
-import { BILL_HEADERS, typesForMode } from '../../core/config/rates';
+import { DELIVERY_LOCATIONS, typesForMode } from '../../core/config/rates';
 import { formatMoney, parseMoney, type Paise } from '../../core/models/money';
 import type { BillMode } from '../../core/models/types';
 import { feedback } from '../../core/services/feedback';
@@ -64,7 +66,18 @@ const MODES: ReadonlyArray<{ value: BillMode; label: string; icon: string }> = [
   { value: 'hardware', label: 'Hardware', icon: 'wrench-outline' },
 ];
 
-const HEADER_SEGMENTS = BILL_HEADERS.map(header => ({ value: header, label: header }));
+/**
+ * A mobile number the shop could actually message.
+ *
+ * Ten digits, optionally with a +91 or 0 in front, and any spaces or dashes the
+ * shop types are ignored rather than rejected — a number copied off a card
+ * arrives as "98765 43210" more often than not.
+ */
+function normalizePhone(text: string): string | null {
+  const digits = text.replace(/[^\d]/g, '');
+  const local = digits.startsWith('91') && digits.length === 12 ? digits.slice(2) : digits.replace(/^0/, '');
+  return /^[6-9]\d{9}$/.test(local) ? local : null;
+}
 
 /** 'YYYY-MM-DD' — the format bills are stored under. Local time, never toISOString(). */
 function isoDate(d: Date): string {
@@ -103,7 +116,11 @@ export default function BillingScreen() {
         const bill = await getBill(editBillId);
         if (bill === null || cancelled) return;
         const customer = await getCustomer(bill.customerId);
-        loadBill(bill, customer?.name ?? '');
+        loadBill(bill, customer?.name ?? '', customer?.phone ?? '');
+        // Picking a customer is what normally fills these; loading a saved bill
+        // has already decided both, so the pickers must not re-open behind it.
+        setPickedCustomerId(customer?.id ?? null);
+        setSuggestions([]);
         // The inline fields hold their own text, so seed them from the bill too.
         setFreightText(bill.freight === 0 ? '' : String(bill.freight / 100));
         setOldBalanceText(bill.oldBalance === 0 ? '' : String(bill.oldBalance / 100));
@@ -120,6 +137,10 @@ export default function BillingScreen() {
   }, [editBillId, loadBill, navigation]);
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  /** Existing customers matching what has been typed into the name field. */
+  const [suggestions, setSuggestions] = useState<Customer[]>([]);
+  /** Set when a suggestion was tapped, so the list does not reappear over it. */
+  const [pickedCustomerId, setPickedCustomerId] = useState<string | null>(null);
   // Kept as text so a half-typed "12." survives; the draft holds the parsed value.
   const [freightText, setFreightText] = useState('');
   const [oldBalanceText, setOldBalanceText] = useState('');
@@ -127,11 +148,90 @@ export default function BillingScreen() {
   const [saved, setSaved] = useState<{ name: string; amount: Paise; edited: boolean } | null>(null);
   const [busy, setBusy] = useState<null | 'save' | 'print' | 'share'>(null);
 
+  /**
+   * Look up existing customers as the name is typed.
+   *
+   * The point is not convenience, it is identity: the shop typing "Vijay" when
+   * "Vijay Kumar" already exists is how one account becomes two, and once it has
+   * their bills and payments are split across both. Offering the existing name
+   * at the moment of typing is the cheapest possible fix, and it is why the
+   * suggestion row shows the balance too — recognising a customer by what they
+   * owe is often faster than by spelling.
+   */
+  const { customerName, setCustomerName, setPhone } = draft;
+  React.useEffect(() => {
+    const typed = customerName.trim();
+    // Nothing to offer once the typed name IS one of the existing customers,
+    // which is exactly what happens the moment a suggestion is tapped.
+    if (typed.length < 1 || pickedCustomerId !== null) {
+      setSuggestions([]);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const found = await searchCustomersByPrefix(typed);
+        if (cancelled) return;
+        // Drop an exact hit: it is the name already in the box, so offering it
+        // would be a row that does nothing.
+        const exact = normalizeCustomerName(typed);
+        setSuggestions(found.filter(c => c.normalizedName !== exact));
+      } catch (err) {
+        console.warn('[billing] customer lookup failed:', err);
+      }
+    }, 150);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [customerName, pickedCustomerId]);
+
+  /** Typing again after picking re-opens the suggestions. */
+  const handleNameChange = useCallback(
+    (text: string) => {
+      setPickedCustomerId(null);
+      setCustomerName(text);
+    },
+    [setCustomerName],
+  );
+
+  /** Take an existing customer, and their number with them. */
+  const handlePickCustomer = useCallback(
+    (customer: Customer) => {
+      setCustomerName(customer.name);
+      // Only fills a BLANK box. If the shop has already typed a number on this
+      // bill it is presumably the one they want, and a stored number silently
+      // replacing it would be the app overruling them.
+      setPhone(current => (current.trim() === '' ? customer.phone ?? '' : current));
+      setPickedCustomerId(customer.id);
+      setSuggestions([]);
+      feedback.itemAdded();
+    },
+    [setCustomerName, setPhone],
+  );
+
   const bharisRef = useRef<TextInput>(null);
   const weightRef = useRef<TextInput>(null);
   const rateRef = useRef<TextInput>(null);
 
   const types = useMemo(() => typesForMode(draft.mode), [draft.mode]);
+
+  /**
+   * The fixed list, plus whatever this bill already says.
+   *
+   * Bills written before the list existed carry free text — "Moira", "Chandrakona" —
+   * and those places are real. Without this the chip row showed nothing selected
+   * while the caption underneath named a destination, and saving the bill again
+   * would have quietly dropped it. A location the shop once entered is not
+   * invalid just because it is not on today's list.
+   */
+  const locationOptions = useMemo(() => {
+    const current = draft.location.trim();
+    const known: readonly string[] = DELIVERY_LOCATIONS;
+    return current !== '' && !known.includes(current) ? [...known, current] : known;
+  }, [draft.location]);
   const { totals } = draft;
 
   const invoiceData = useCallback(
@@ -159,13 +259,29 @@ export default function BillingScreen() {
       Alert.alert('Customer name needed', 'Enter who this bill is for.');
       return false;
     }
+    if (normalizePhone(draft.phone) === null) {
+      feedback.rejected();
+      Alert.alert(
+        'Mobile number needed',
+        'Enter the customer’s 10-digit mobile number so payment reminders can be sent on WhatsApp.',
+      );
+      return false;
+    }
     if (draft.lines.length === 0) {
       feedback.rejected();
       Alert.alert('No items', 'Add at least one item before making a bill.');
       return false;
     }
+    // No default any more, so this genuinely has to be answered. It decides
+    // whether the run counts towards the truck's EMI and whether the driver is
+    // paid for it — a wrong default is a wrong figure on the Vehicle screen.
+    if (draft.ownVehicle === null) {
+      feedback.rejected();
+      Alert.alert('Own or hired?', 'Say whether this went on our own vehicle or a hired tempo.');
+      return false;
+    }
     return true;
-  }, [draft.customerName, draft.lines.length]);
+  }, [draft.customerName, draft.phone, draft.lines.length, draft.ownVehicle]);
 
   const handleAddLine = useCallback(() => {
     if (draft.addLine()) {
@@ -241,6 +357,9 @@ export default function BillingScreen() {
       await saveBill({
         billId: draft.editingBillId,
         customerName: draft.customerName.trim(),
+        // Stored in the canonical 10-digit form, so a number typed as
+        // "+91 98765 43210" and the same one typed as "9876543210" are one number.
+        phone: normalizePhone(draft.phone),
         billDate: isoDate(draft.date),
         mode: draft.mode,
         header: draft.header,
@@ -249,7 +368,8 @@ export default function BillingScreen() {
         freight: totals.freight,
         location: draft.location,
         oldBalance: totals.oldBalance,
-        ownVehicle: draft.ownVehicle,
+        // readyToIssue() has already refused a null, so this is answered by here.
+        ownVehicle: draft.ownVehicle === true,
         pdfUri,
       });
 
@@ -310,12 +430,62 @@ export default function BillingScreen() {
         <TextField
           label="Customer name"
           value={draft.customerName}
-          onChangeText={draft.setCustomerName}
+          onChangeText={handleNameChange}
           placeholder="Raju Kumar"
           required
           autoCapitalize="words"
           returnKeyType="next"
         />
+
+        {/*
+          Existing customers matching what has been typed.
+
+          Sits directly under the field rather than floating over the screen: an
+          overlay would cover the mobile field below it, which is the very next
+          thing the shop fills in, and on a tablet there is room to simply push
+          the form down for a moment.
+        */}
+        {suggestions.length > 0 ? (
+          <Card padded={false}>
+            {suggestions.map((customer, index) => (
+              <React.Fragment key={customer.id}>
+                {index > 0 ? <Divider inset /> : null}
+                <ListRow
+                  icon="account-outline"
+                  title={customer.name}
+                  subtitle={customer.phone === null ? 'No number on file' : customer.phone}
+                  onPress={() => handlePickCustomer(customer)}
+                  showChevron={false}
+                />
+              </React.Fragment>
+            ))}
+          </Card>
+        ) : null}
+
+        {/*
+          Required, because it is what the reminder is sent to. A bill for a
+          customer the shop cannot message is a debt they can only chase in
+          person — which is the problem this app exists to reduce.
+
+          Kept on the CUSTOMER rather than the bill: it is how you reach them
+          about any of their bills, and every later bill prefills from it.
+        */}
+        <TextField
+          label="Mobile number"
+          value={draft.phone}
+          onChangeText={draft.setPhone}
+          placeholder="98765 43210"
+          required
+          keyboardType="phone-pad"
+          returnKeyType="next"
+          error={
+            draft.phone.trim() !== '' && normalizePhone(draft.phone) === null
+              ? 'Needs to be a 10-digit mobile number.'
+              : undefined
+          }
+          helper="Used for WhatsApp payment reminders."
+        />
+
         <TextField
           label="Date"
           value={displayDate(draft.date)}
@@ -325,18 +495,15 @@ export default function BillingScreen() {
           trailingAccessibilityLabel="Change date"
           onTrailingPress={() => setShowDatePicker(true)}
         />
-        <View style={styles.headerBlock}>
-          <AppText variant="label" tone="secondary">
-            Bill under
-          </AppText>
-          {/* One of three letterheads — a segmented control, not three buttons. */}
-          <SegmentedControl
-            segments={HEADER_SEGMENTS}
-            value={draft.header}
-            onChange={draft.setHeader}
-            accessibilityLabel="Bill under"
-          />
-        </View>
+        {/*
+          The "Bill under" picker (Moira TMT / Z&H Steels / Quotations) is gone at
+          the shop's request — everything is issued under Quotation now. It was
+          three taps' worth of screen asking a question whose answer never
+          changed, and a wrong pick put the wrong business's name on an invoice.
+
+          Bills SAVED under one of the other two keep it, and reprint under it —
+          see DEFAULT_BILL_HEADER in config/rates.ts.
+        */}
       </Section>
 
       {showDatePicker ? (
@@ -515,24 +682,52 @@ export default function BillingScreen() {
 
           <Divider />
 
+          {/*
+            Two buttons, not one toggle, and nothing selected to begin with.
+
+            A toggle always shows an answer, so an unanswered question and an
+            answer of "Own" looked identical — and this one decides whether the
+            run counts towards the truck's EMI and whether the driver is paid for
+            it. Two buttons can both be unselected, which is the only honest way
+            to show a question nobody has answered yet.
+          */}
           <View style={styles.toggleRow}>
             <View style={styles.flex}>
-              <AppText variant="bodyStrong">Our vehicle</AppText>
-              <AppText variant="caption" tone="muted">
-                {draft.ownVehicle ? 'Counts towards the truck EMI' : 'Hired tempo — excluded'}
+              <AppText variant="bodyStrong">
+                Vehicle <AppText variant="bodyStrong" tone="danger">*</AppText>
+              </AppText>
+              <AppText variant="caption" tone={draft.ownVehicle === null ? 'danger' : 'muted'}>
+                {draft.ownVehicle === null
+                  ? 'Choose one to save this bill'
+                  : draft.ownVehicle
+                  ? 'Counts towards the truck EMI'
+                  : 'Hired tempo — excluded'}
               </AppText>
             </View>
-            <Button
-              label={draft.ownVehicle ? 'Own' : 'Hired'}
-              icon="truck-outline"
-              variant={draft.ownVehicle ? 'primary' : 'secondary'}
-              size="medium"
-              fullWidth={false}
-              onPress={() => {
-                feedback.vehicleToggled(!draft.ownVehicle);
-                draft.setOwnVehicle(!draft.ownVehicle);
-              }}
-            />
+            <View style={styles.choiceRow}>
+              <Button
+                label="Own"
+                icon="truck-outline"
+                variant={draft.ownVehicle === true ? 'primary' : 'secondary'}
+                size="medium"
+                fullWidth={false}
+                onPress={() => {
+                  feedback.vehicleToggled(true);
+                  draft.setOwnVehicle(true);
+                }}
+              />
+              <Button
+                label="Hired"
+                icon="truck-fast-outline"
+                variant={draft.ownVehicle === false ? 'primary' : 'secondary'}
+                size="medium"
+                fullWidth={false}
+                onPress={() => {
+                  feedback.vehicleToggled(false);
+                  draft.setOwnVehicle(false);
+                }}
+              />
+            </View>
           </View>
 
           <Divider />
@@ -582,13 +777,43 @@ export default function BillingScreen() {
           customer, and forcing a location on those would add a field to every
           bill to serve the minority that are delivered.
         */}
-        <TextField
-          label="Delivery location · जगह"
-          value={draft.location}
-          onChangeText={draft.setLocation}
-          placeholder="Where the goods are going"
-          autoCapitalize="words"
-        />
+        {/*
+          A fixed list, not free text.
+
+          Typed by hand this became "Mhow", "mhow" and "MHOW" — three
+          destinations on the Vehicle screen for three trips to one place. The
+          same argument that made customers a table rather than a name string.
+
+          Still optional: most counter sales are carried away by the customer,
+          and tapping the chosen place again clears it. Add new places to
+          DELIVERY_LOCATIONS in config/rates.ts.
+        */}
+        <View>
+          <AppText variant="label" tone="secondary">
+            Delivery location · जगह
+          </AppText>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="always"
+            contentContainerStyle={styles.typeRow}>
+            {locationOptions.map(place => (
+              <Button
+                key={place}
+                label={place}
+                variant={draft.location === place ? 'primary' : 'secondary'}
+                size="medium"
+                fullWidth={false}
+                onPress={() => draft.setLocation(draft.location === place ? '' : place)}
+              />
+            ))}
+          </ScrollView>
+          <AppText variant="caption" tone="muted">
+            {draft.location === ''
+              ? 'Optional — leave blank for a counter sale.'
+              : `Delivering to ${draft.location} · tap again to clear.`}
+          </AppText>
+        </View>
       </Section>
 
       {/* ── The bill ─────────────────────────────────────────────────── */}
@@ -742,6 +967,7 @@ const styles = StyleSheet.create({
   typeRow: { gap: spacing.sm, paddingVertical: spacing.xs, paddingRight: spacing.base },
   inputRow: { flexDirection: 'row', gap: spacing.sm },
   toggleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  choiceRow: { flexDirection: 'row', gap: spacing.sm },
   amountButtons: { flexDirection: 'row', gap: spacing.sm },
   weightRow: { marginTop: spacing.sm },
   hint: { marginTop: spacing.xs },

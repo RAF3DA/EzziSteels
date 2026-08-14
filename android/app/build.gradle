@@ -55,8 +55,8 @@ android {
         // ⚠️ Keep in step with APP_VERSION in src/core/config/version.ts, which is
         // what Settings → About shows. Gradle cannot feed a value into the JS
         // bundle without a native module, so the two are changed together.
-        versionCode 4
-        versionName "2.2"
+        versionCode 5
+        versionName "2.3"
         // No `ndk { abiFilters }` here on purpose — see the note above the
         // android block. Anything declared here cannot be taken back out by a
         // build type.

@@ -6,6 +6,8 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
@@ -68,11 +70,21 @@ class FeedbackModule(reactContext: ReactApplicationContext) :
           .setMaxStreams(4)
           .setAudioAttributes(
               AudioAttributes.Builder()
-                  // SONIFICATION is the usage Android reserves for UI feedback.
-                  // It follows the device's own touch-sound and volume routing,
-                  // so silencing the tablet silences these too — which is what
-                  // a shopkeeper expects, and what a media usage would ignore.
-                  .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                  // ⚠️ USAGE_MEDIA, deliberately, and this was USAGE_ASSISTANCE_SONIFICATION
+                  // until the shop reported "no sound on the release build".
+                  //
+                  // SONIFICATION is the usage Android reserves for UI feedback, and it
+                  // was chosen so that silencing the tablet would silence the app. The
+                  // catch is that it is ALSO gated by the device's "Touch sounds"
+                  // setting: with that switch off — which is how a lot of tablets
+                  // ship — every sound here is dropped by the platform, with no error
+                  // and nothing to see. The app's own Settings switch still said "on",
+                  // so the app was promising something the OS was quietly refusing.
+                  //
+                  // The in-app switch is the promise the shop can actually see, so it
+                  // has to be the one that decides. Media usage follows the media
+                  // volume, which on a counter tablet is the slider people know.
+                  .setUsage(AudioAttributes.USAGE_MEDIA)
                   .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                   .build()
           )
@@ -82,6 +94,10 @@ class FeedbackModule(reactContext: ReactApplicationContext) :
     soundPool.setOnLoadCompleteListener { _, sampleId, status ->
       if (status == 0) {
         synchronized(ready) { ready.add(sampleId) }
+      } else {
+        // A sound that fails to decode is otherwise indistinguishable from one
+        // the shop switched off, which is exactly how this went unnoticed once.
+        android.util.Log.w("AppFeedback", "sound $sampleId failed to load (status $status)")
       }
     }
     // Load every sound at startup. Together they are ~100 KB of PCM; decoding
@@ -101,6 +117,29 @@ class FeedbackModule(reactContext: ReactApplicationContext) :
       @Suppress("DEPRECATION")
       reactApplicationContext.getSystemService(ReactApplicationContext.VIBRATOR_SERVICE) as? Vibrator
     }
+  }
+
+  /**
+   * What this particular device can actually do.
+   *
+   * Exists because both channels fail SILENTLY by design — a sound that never
+   * plays and a sound the shop switched off look identical from the counter, and
+   * that is how "sound and vibration not working" arrived as a bug report with
+   * nothing to go on. Settings puts these answers on screen so the tablet itself
+   * can say which gate is shut, without a cable and without me guessing.
+   *
+   * `hasVibrator` is the one that matters most: plenty of budget Android tablets
+   * ship with no vibration motor at all, and on those the switch was promising
+   * something the hardware could never deliver.
+   */
+  @ReactMethod
+  fun capabilities(promise: Promise) {
+    val map = Arguments.createMap()
+    map.putBoolean("moduleLoaded", true)
+    map.putInt("soundsLoaded", synchronized(ready) { ready.size })
+    map.putInt("soundsExpected", rawResources.size)
+    map.putBoolean("hasVibrator", vibrator?.hasVibrator() == true)
+    promise.resolve(map)
   }
 
   /**

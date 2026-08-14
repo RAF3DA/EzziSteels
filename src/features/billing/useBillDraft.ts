@@ -5,7 +5,7 @@
 
 import { useCallback, useMemo, useState } from 'react';
 
-import { defaultTypeForMode, DEFAULT_RATES } from '../../core/config/rates';
+import { defaultTypeForMode, DEFAULT_BILL_HEADER, DEFAULT_RATES } from '../../core/config/rates';
 import { parseMoney, type Paise } from '../../core/models/money';
 import type { BillMode, BillWithItems } from '../../core/models/types';
 import { billTotals, lineAmount, validateLine, type PricedLine } from '../../core/services/pricing';
@@ -41,8 +41,10 @@ export function useBillDraft() {
   /** Set when an existing bill is being edited rather than a new one created. */
   const [editingBillId, setEditingBillId] = useState<string | null>(null);
   const [customerName, setCustomerName] = useState('');
+  /** The customer's mobile, for WhatsApp reminders. Required on a new bill. */
+  const [phone, setPhone] = useState('');
   const [date, setDate] = useState(() => new Date());
-  const [header, setHeader] = useState<string>('Moira TMT');
+  const [header, setHeader] = useState<string>(DEFAULT_BILL_HEADER);
   const [mode, setModeState] = useState<BillMode>('tmt');
   const [lines, setLines] = useState<PricedLine[]>([]);
   const [entry, setEntry] = useState<DraftEntry>(() => emptyEntry('tmt'));
@@ -51,8 +53,16 @@ export function useBillDraft() {
   /** Where the goods are going. Free text; blank means it was not recorded. */
   const [location, setLocation] = useState('');
   const [unloading, setUnloading] = useState(false);
-  // Defaults to the shop's own Mahindra, matching the old screen's initial state.
-  const [ownVehicle, setOwnVehicle] = useState(true);
+  /**
+   * Own truck or hired tempo — and `null` until the shop says which.
+   *
+   * ⚠️ It used to default to `true`, matching the old screen. The shop asked for
+   * the default to go, and they are right: this decides whether the run counts
+   * towards the truck's EMI and whether the driver is paid for it, and a default
+   * means the commonest way to get that wrong is to never look at it. A bill
+   * cannot be saved until this is answered.
+   */
+  const [ownVehicle, setOwnVehicle] = useState<boolean | null>(null);
 
   const entryInput = useMemo(
     () => ({
@@ -144,11 +154,14 @@ export function useBillDraft() {
    * unloading was on.
    */
   const loadBill = useCallback(
-    (bill: BillWithItems, customer: string) => {
+    (bill: BillWithItems, customer: string, customerPhone: string) => {
       setEditingBillId(bill.id);
       setCustomerName(customer);
+      setPhone(customerPhone);
       setDate(new Date(`${bill.billDate}T00:00:00`));
-      setHeader(bill.header ?? 'Moira TMT');
+      // A saved bill keeps the letterhead it was ISSUED under, even though new
+      // bills no longer offer the choice — reprinting must not restyle history.
+      setHeader(bill.header ?? DEFAULT_BILL_HEADER);
       setModeState(bill.mode);
       setLines(
         bill.items.map(item => ({
@@ -176,6 +189,8 @@ export function useBillDraft() {
   const clearAll = useCallback(() => {
     setEditingBillId(null);
     setCustomerName('');
+    setPhone('');
+    setHeader(DEFAULT_BILL_HEADER);
     setDate(new Date());
     setLines([]);
     setRemoved(null);
@@ -184,7 +199,7 @@ export function useBillDraft() {
     setLocation('');
     setOldBalance(null);
     setUnloading(false);
-    setOwnVehicle(true);
+    setOwnVehicle(null);
   }, [mode]);
 
   return {
@@ -192,6 +207,8 @@ export function useBillDraft() {
     loadBill,
     customerName,
     setCustomerName,
+    phone,
+    setPhone,
     date,
     setDate,
     header,

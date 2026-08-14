@@ -24,8 +24,10 @@ import { createBackup, listBackups, restoreBackup } from '../../core/services/ba
 import {
   demoFeedback,
   feedback,
+  feedbackCapabilities,
   getFeedbackPrefs,
   setFeedbackPrefs,
+  type FeedbackCapabilities,
   type FeedbackPrefs,
 } from '../../core/services/feedback';
 import { SCHEMA_VERSION } from '../../core/db';
@@ -76,6 +78,7 @@ export default function SettingsScreen() {
   const [backingUp, setBackingUp] = useState(false);
   const [backups, setBackups] = useState<Array<{ name: string; path: string; mtime: number }> | null>(null);
   const [prefs, setPrefs] = useState<FeedbackPrefs>(getFeedbackPrefs);
+  const [capabilities, setCapabilities] = useState<FeedbackCapabilities | null>(null);
 
   /**
    * Write the file first, then offer to share it. If the share sheet is
@@ -129,6 +132,7 @@ export default function SettingsScreen() {
     try {
       setRates(await getRates());
       setPrefs(getFeedbackPrefs());
+      setCapabilities(await feedbackCapabilities());
     } catch (err) {
       console.warn('[settings] load failed:', err);
     }
@@ -224,13 +228,29 @@ export default function SettingsScreen() {
           <ToggleRow
             icon="vibrate"
             label="Vibration"
-            description="A brief buzz for the same moments, plus a warning buzz when something is missing."
             value={prefs.vibration}
             onChange={vibration => toggleFeedback({ vibration })}
+            description={
+              capabilities !== null && !capabilities.hasVibrator
+                ? 'This tablet has no vibration motor, so this switch cannot do anything.'
+                : 'A brief buzz for the same moments, plus a warning buzz when something is missing.'
+            }
           />
         </Card>
+        {/*
+          Says what this device can actually do.
+
+          Both channels fail silently — a sound that never plays looks exactly
+          like a sound that was switched off — which is how "sound and vibration
+          not working" reached me with nothing to go on. The tablet can answer
+          that question itself now, at the counter, without a cable.
+        */}
         <AppText variant="caption" tone="muted">
-          These follow the tablet's own volume. Silencing the tablet silences the app.
+          {capabilities === null
+            ? 'Sounds follow the tablet’s media volume.'
+            : !capabilities.moduleLoaded
+            ? 'Sound and vibration are unavailable on this build — check the app version below.'
+            : `Sounds follow the tablet’s media volume. ${capabilities.soundsLoaded} of ${capabilities.soundsExpected} sounds ready · ${capabilities.hasVibrator ? 'vibration supported' : 'no vibration motor'}.`}
         </AppText>
       </Section>
 

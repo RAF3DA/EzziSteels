@@ -29,6 +29,15 @@ import { getSetting, setSetting } from '../repositories/settingsRepo';
 type FeedbackNative = TurboModule & {
   play(name: SoundName, volume: number, rate: number): void;
   vibrate(kind: HapticKind): void;
+  capabilities(): Promise<FeedbackCapabilities>;
+};
+
+/** What the device can actually do — see Settings → Sound & vibration. */
+export type FeedbackCapabilities = {
+  moduleLoaded: boolean;
+  soundsLoaded: number;
+  soundsExpected: number;
+  hasVibrator: boolean;
 };
 
 type SoundName =
@@ -68,13 +77,55 @@ function resolveNative(): FeedbackNative | undefined {
   return NativeModules.AppFeedback as FeedbackNative | undefined;
 }
 
-const native = resolveNative();
+/**
+ * Resolved on FIRST USE, not at import time.
+ *
+ * This module is imported by every screen, so at import time it can be evaluated
+ * before the native registry is ready — and a lookup that runs too early caches
+ * `undefined` for the life of the process, silencing the whole app with no error
+ * anywhere. Deferring it to the first sound costs one map lookup and removes a
+ * whole class of "works here, not there" failure.
+ */
+let resolved = false;
+let cachedNative: FeedbackNative | undefined;
 
-// A missing native module makes every sound and buzz a silent no-op, which is
-// indistinguishable from "the user turned it off" — exactly the kind of failure
-// that gets shipped. Say so once, loudly, at startup.
-if (Platform.OS === 'android' && native === undefined) {
-  console.warn('[feedback] native module AppFeedback not found — sound and vibration are disabled');
+function getNative(): FeedbackNative | undefined {
+  if (!resolved) {
+    resolved = true;
+    cachedNative = resolveNative();
+    // A missing native module makes every sound and buzz a silent no-op, which
+    // is indistinguishable from "the user turned it off" — exactly the kind of
+    // failure that gets shipped. Say so once, loudly.
+    if (Platform.OS === 'android' && cachedNative === undefined) {
+      console.warn('[feedback] native module AppFeedback not found — sound and vibration are disabled');
+    }
+  }
+  return cachedNative;
+}
+
+/**
+ * Ask the device what it can actually do.
+ *
+ * Both channels fail silently by design, so "nothing happened" could mean the
+ * module is missing, the sounds failed to decode, or the tablet has no vibration
+ * motor — and from the counter those look identical. Settings shows the answer
+ * so the tablet can diagnose itself.
+ */
+export async function feedbackCapabilities(): Promise<FeedbackCapabilities> {
+  const native = getNative();
+  const absent: FeedbackCapabilities = {
+    moduleLoaded: false,
+    soundsLoaded: 0,
+    soundsExpected: 0,
+    hasVibrator: false,
+  };
+  if (native === undefined) return absent;
+  try {
+    return await native.capabilities();
+  } catch (err) {
+    console.warn('[feedback] could not read capabilities:', err);
+    return absent;
+  }
 }
 
 export const SETTING_SOUND = 'feedback.sound';
@@ -134,6 +185,7 @@ export async function setFeedbackPrefs(next: Partial<FeedbackPrefs>): Promise<Fe
  * toggles use it to get an "on" and an "off" out of a single asset.
  */
 function play(name: SoundName, volume: number, rate = 1.0): void {
+  const native = getNative();
   if (!prefs.sound || native === undefined) return;
   try {
     native.play(name, volume, rate);
@@ -153,6 +205,7 @@ function play(name: SoundName, volume: number, rate = 1.0): void {
 const OFF_PITCH = 0.84;
 
 function buzz(kind: HapticKind): void {
+  const native = getNative();
   if (!prefs.vibration || native === undefined) return;
   try {
     native.vibrate(kind);

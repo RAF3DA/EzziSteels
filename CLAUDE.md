@@ -1767,3 +1767,147 @@ looks identical either way.
   files with `@babel/parser` is a fast first gate, then build for real on device.
 - Ask before scope changes. The user chose checkpoints specifically so they can see
   each screen before the next one starts.
+
+---
+
+## Round 2 — the shop's report after the first release build
+
+Their list: sound and vibration dead on the release APK, editing a bill dead on
+the release APK, a fixed delivery-location list, Own/Hired mandatory, a mandatory
+customer mobile number, the letterhead picker gone, and customer autocomplete.
+
+### 🐞 Editing a bill did nothing — a route name that no longer existed
+
+`HistoryScreen.handleAction` called `navigation.navigate('Billing', …)`. The tab
+is called **`NewBill`** — it was renamed when the raised action button landed
+(Dashboard · Bills · ⊕ New Bill · Customers · More) and this one call site kept
+the old name.
+
+**React Navigation answers a request for a route that does not exist by doing
+NOTHING.** No throw, no red box, nothing in logcat. The sheet closed and the shop
+stayed on the list, which is exactly how it was reported. Route names are plain
+strings, so neither TypeScript nor the tests could see it.
+
+- It was never release-specific. It had been broken since the navigation rebuild;
+  release is simply where the shop met it.
+- Reproduced on device before fixing and verified after: Bills → tap a bill →
+  Edit now opens "Edit bill" with the customer, items, freight and vehicle
+  restored, and the tab button reading "Update".
+- **The other two `navigate()` call sites were checked** — both target `Ledger`,
+  which is a real stack route.
+- Worth doing one day: a typed route map so a bad name cannot compile. Not done
+  here because `TMTBillingApp.tsx` sits outside `tsconfig.src.json`, so the
+  declaration and the call sites cannot yet be checked against each other.
+
+### Sound: works in release, and the report is still real
+
+Rebuilt as a release APK, installed on the emulator, and instrumented the native
+module. **All 11 sounds load (`status=0`) and `play` reaches SoundPool** — so the
+release build itself is fine.
+
+Two things were learned on the way, both worth keeping:
+
+- **The Dashboard range pills never had a sound at all.** `feedback.` does not
+  appear anywhere in `ReportsScreen.tsx`; the `chart` sound is on the VEHICLE
+  screen's range pills. My first probe used the Dashboard pills, measured
+  silence, and nearly "confirmed" the bug. **Check the control you are testing is
+  actually wired before concluding anything from silence.**
+- **`res/raw/` does not exist in a release APK.** AGP shortens resource paths, so
+  the files ship as `res/1j.wav`, `res/Ym.mp3` and so on. They are still `Stored`
+  (uncompressed) and `R.raw.<name>` still resolves — but `unzip -l | grep res/raw`
+  on a release APK returns nothing and looks exactly like the assets having been
+  dropped.
+
+**What changed, and why, given it could not be reproduced:**
+
+- **`USAGE_ASSISTANCE_SONIFICATION` → `USAGE_MEDIA`.** Sonification is the
+  "correct" usage for UI feedback and was chosen so that silencing the tablet
+  silences the app — but it is ALSO gated by the device's **"Touch sounds"**
+  setting, which a lot of tablets ship with off. With that switch off the
+  platform drops every one of these sounds, silently, while the app's own
+  Settings switch still says "on". The app was promising something the OS was
+  refusing. The in-app switch is the promise the shop can see, so it has to be
+  the one that decides.
+- **The native module is resolved on FIRST USE, not at import time.**
+  `feedback.ts` is imported by every screen, so at import time it could run
+  before the native registry is ready — and a lookup that runs too early caches
+  `undefined` for the life of the process, killing both channels at once with no
+  error. That is the only single fault that would match "sound AND vibration are
+  both dead", so it is closed off whether or not it was the cause.
+- **Settings now says what the device can actually do**: `capabilities()` reports
+  the module state, how many sounds decoded, and `hasVibrator`. Plenty of budget
+  Android tablets have **no vibration motor**, in which case that switch could
+  never have worked, and the row now says so instead of pretending. The emulator
+  reads `11 of 11 sounds ready · vibration supported`.
+
+**If it is still silent on the tablet, Settings → About → App version is the
+first thing to check.** It must read **2.3 (build 5)**. An APK that failed to
+sideload leaves every screen looking identical to the version already installed.
+
+### The billing screen the shop asked for
+
+- **Letterhead picker removed; every new bill is issued under `Quotations`**
+  (`DEFAULT_BILL_HEADER`). It asked a question whose answer never changed, and a
+  wrong tap put another business's name on an invoice. **Bills already SAVED
+  under "Moira TMT" or "Z&H Steels" keep theirs and reprint under it** — the
+  other two headers stay in `BILL_HEADERS` for exactly that. Putting the picker
+  back is a few lines.
+- **Delivery location is a fixed list** — Bargonda, Dongargoan, Mhow, Naya Mhow,
+  Gawli Palasia (`DELIVERY_LOCATIONS`). Free text made "Mhow", "mhow" and "MHOW"
+  three destinations on the Vehicle screen for three trips to one place — the
+  same argument that turned customers into a table. Still optional, and tapping
+  the chosen chip again clears it.
+  - **A location already on a bill is shown even when it is not on the list.**
+    Older bills carry "Moira", "Chandrakona", "Ghatal". Without this the chip row
+    showed nothing selected while the caption named a destination, and saving
+    would have quietly dropped it. Caught on device while testing Edit.
+- **Own/Hired is two buttons with nothing preselected, and the bill cannot be
+  saved until one is chosen.** It used to default to Own. A toggle always shows
+  an answer, so "nobody has decided" and "Own" looked identical — and this
+  decides whether the run counts towards the truck's EMI and whether the driver
+  is paid for it. Two buttons can both be unselected, which a toggle cannot.
+- **Mobile number, required.** Stored on the CUSTOMER, not the bill — it is how
+  you reach them about any of their bills. Normalised to ten digits, so
+  `+91 98765 43210` and `9876543210` are one number. Only written when non-blank
+  and changed, so saving a bill can never blank a number already on file, and a
+  failure to save it never fails the bill.
+- **Customer autocomplete** (`searchCustomersByPrefix`). Typing offers existing
+  customers and picking one fills in their number. `normalized_name` being UNIQUE
+  already stops casing splitting an account, but "Vijay" and "Vijay Kumar" still
+  can, and nothing warned at the moment of typing. A PREFIX match, not a
+  contains: "v" offering every name with a v anywhere would bury the intended
+  one, and `LIKE 'x%'` is the form the index can answer.
+- **The reminder now opens THAT customer's WhatsApp chat** (`wa.me/91…`) instead
+  of the share sheet's contact picker. Picking the wrong Raju sends one customer
+  another customer's balance. Falls back to the share sheet when there is no
+  number — which is every bill written before this build.
+
+Verified end to end on a RELEASE build with 10 seeded bills: typed "S" → offered
+"Sk Traders · No number on file" → picked it → typed a number → 10 bharis,
+1000 kg @ ₹50 → **Add item · ₹50,000** → Save refused with "Own or hired?" →
+chose Own → **Bill saved ₹50,200** (₹50,000 + ₹200 labour). Then a new bill,
+typed "Sk", and the suggestion read **"Sk Traders · 9876543210"** and prefilled it.
+
+### `run-as` does not work on a release APK
+
+`run-as: package not debuggable` — so the database cannot be pushed, pulled or
+inspected while a release build is installed. To seed a release build: install
+the DEBUG apk, `run-as` the database into place, then `adb install -r` the
+release APK over it. **Installing over the top preserves the data**, which is the
+same property the shop's upgrade path depends on.
+
+### Still open
+
+- **Sound on the shop's actual tablet is unconfirmed.** It could not be
+  reproduced here; the changes above close the two plausible device-side causes
+  and make the third (a stale APK) readable from Settings → About.
+- The two Jest suites that fail are the React Native CLI's boilerplate
+  `__tests__/App.test.tsx` and the empty legacy `test.tsx` at the repo root.
+  Neither is app code. **120 real tests pass.**
+- The APK is ~122 MB, and four heavy dependencies are installed but imported
+  nowhere: `@shopify/react-native-skia`, `victory-native`, `react-native-chart-kit`
+  and `@react-native-community/blur`, plus `react-native-view-shot`,
+  `react-native-picker-select`, `react-native-file-viewer` and
+  `@react-native-picker/picker`. Charts are drawn with Views and
+  `react-native-svg`. Removing them should cut the download substantially, which
+  matters when the build reaches the shop over WhatsApp.
