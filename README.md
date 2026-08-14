@@ -46,26 +46,33 @@ npm run typecheck         # tsc over src/
 ### Release build
 
 ```bash
-cd android && ./gradlew.bat assembleRelease -PreactNativeArchitectures=armeabi-v7a,arm64-v8a
+cd android && ./gradlew.bat assembleRelease
 ```
 
-→ `android/app/build/outputs/apk/release/app-release.apk` (~64 MB, arm64-v8a +
-armeabi-v7a).
+→ `android/app/build/outputs/apk/release/app-release.apk` (~122 MB, **all four
+ABIs**).
 
-For the x86_64 emulator:
+The release APK is deliberately universal. An ARM-only build is half the size,
+but the emulator is x86_64, so an ARM-only release can never itself be run
+before it is handed over — every check would be against a different artefact.
+Two packaging faults have already shipped that way, and a packaging fault is
+invisible in the source and in a green build log. The only thing that catches
+one is installing the actual file and watching it start.
+
+For fast iteration on the emulator, both flags are needed — ABI selection is two
+mechanisms owning different libraries. `-PemulatorAbi` drives `abiFilters` and
+`packagingOptions` for the app and its AAR dependencies;
+`-PreactNativeArchitectures` is the only thing that reaches React Native's own
+`libreactnative.so` and `libhermes.so`:
 
 ```bash
 cd android && ./gradlew.bat assembleRelease -PemulatorAbi=1 -PreactNativeArchitectures=x86_64
 ```
 
-**Both flags are needed, and neither belongs in `gradle.properties`.** ABI
-selection is split across two mechanisms that own different libraries:
-`-PemulatorAbi` drives `abiFilters` and `packagingOptions` for the app and its
-AAR dependencies, while `-PreactNativeArchitectures` is the only thing that
-reaches React Native's own `libreactnative.so` and `libhermes.so`. Narrowing the
-latter in `gradle.properties` instead slims the APK but also breaks
-`npx react-native run-android`, which then installs an emulator APK with an empty
-`lib/x86_64/` and dies on launch with `library "libop-sqlite.so" not found`.
+⚠️ Do **not** narrow `reactNativeArchitectures` in `gradle.properties` to slim
+the APK. `npx react-native run-android` reads the same default and will build an
+emulator APK with an empty `lib/x86_64/`, which installs fine and then dies with
+`library "libop-sqlite.so" not found`.
 
 Always check what actually shipped — the config is not evidence:
 

@@ -27,17 +27,34 @@ def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 //   ./gradlew.bat assembleRelease                 → arm64-v8a + armeabi-v7a
 //   ./gradlew.bat assembleRelease -PemulatorAbi=1 → x86_64 only
 //
-// Use the flag for anything being installed on the Android emulator: without it
-// Gradle spends roughly fifteen minutes per ARM ABI compiling native code the
-// emulator can never run.
+// Use the flag for fast iteration on the Android emulator: without it Gradle
+// spends roughly fifteen minutes per ARM ABI compiling native code the emulator
+// can never run.
 def emulatorOnly = project.hasProperty("emulatorAbi")
-// Real Android tablets are ARM. x86_64 is left out of a shop build because
-// carrying it roughly doubles the APK, and WhatsApp — how this app is delivered
-// — refuses documents over 100 MB. armeabi-v7a is kept so an older 32-bit
-// tablet still installs.
-def releaseAbis = emulatorOnly ? ["x86_64"] : ["arm64-v8a", "armeabi-v7a"]
-// Debug additionally carries x86_64, because that is what the emulator runs.
-def debugAbis = emulatorOnly ? ["x86_64"] : ["arm64-v8a", "armeabi-v7a", "x86_64"]
+
+// ⚠️ THE SHOP'S APK IS UNIVERSAL — all four ABIs — ON PURPOSE.
+//
+// An ARM-only release is smaller (64 MB against 122 MB), and for a while that is
+// what this built. The problem is that it CANNOT BE TESTED HERE: the emulator is
+// x86_64, so the artefact actually sent to the shop was never the artefact that
+// was run. Everything was verified on a separate x86_64 build and the ARM one
+// went out on the assumption it behaved the same.
+//
+// That assumption is exactly what broke twice in one day — once when abiFilters
+// silently failed to filter AAR libraries, and once when narrowing the ABI list
+// shipped an APK whose lib/x86_64/ was empty and which died on launch. Both were
+// packaging faults, and a packaging fault is invisible in source and invisible
+// in a build log; the only thing that catches it is installing the real file and
+// watching it start.
+//
+// So: the release APK carries every ABI, the emulator installs the same bytes
+// the shop's tablet gets, and the size is accepted. The user was asked and said
+// size is not a problem. If it ever becomes one, the way back is a per-ABI
+// split (`splits { abi }`) — which still produces a testable x86_64 artefact —
+// NOT an ARM-only universal build.
+def ALL_ABIS = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+def releaseAbis = emulatorOnly ? ["x86_64"] : ALL_ABIS
+def debugAbis = emulatorOnly ? ["x86_64"] : ALL_ABIS
 
 // 🐞 `ndk.abiFilters` DOES NOT FILTER LIBRARIES THAT ARRIVE INSIDE AAR
 // DEPENDENCIES, and almost every .so in this app does.
@@ -58,8 +75,8 @@ def debugAbis = emulatorOnly ? ["x86_64"] : ["arm64-v8a", "armeabi-v7a", "x86_64
 // type in the invocation: with -PemulatorAbi=1 you get x86_64, without it you
 // get the ARM pair. A debug build for the emulator therefore needs the flag too,
 // which it always should have — building ARM for an x86 emulator was never useful.
-def wantedAbis = (emulatorOnly ? ["x86_64"] : ["arm64-v8a", "armeabi-v7a"]) as Set
-def excludedAbis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"] - wantedAbis
+def wantedAbis = (emulatorOnly ? ["x86_64"] : ALL_ABIS) as Set
+def excludedAbis = ALL_ABIS - wantedAbis
 
 android {
     ndkVersion rootProject.ext.ndkVersion
@@ -77,8 +94,8 @@ android {
         // ⚠️ Keep in step with APP_VERSION in src/core/config/version.ts, which is
         // what Settings → About shows. Gradle cannot feed a value into the JS
         // bundle without a native module, so the two are changed together.
-        versionCode 7
-        versionName "2.5"
+        versionCode 8
+        versionName "2.6"
         // No `ndk { abiFilters }` here on purpose — see the note above the
         // android block. Anything declared here cannot be taken back out by a
         // build type.

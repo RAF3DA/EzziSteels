@@ -2084,3 +2084,50 @@ Verified after the fix: `lib/x86_64/` in the emulator APK carries all 20 librari
 including `libop-sqlite.so`, the app launches with **0 fatal exceptions**, and
 `[db] sqlite holds 10 bill(s), ₹2,11,380 outstanding` — the seeded data survived
 the reinstall, as an update should.
+
+### The shop's APK is UNIVERSAL now — and that is a testing decision, not a size one
+
+An ARM-only release is smaller: 64 MB against 122 MB. It is also **untestable
+here**, and that turned out to matter far more than the megabytes.
+
+The emulator is x86_64. With an ARM-only release, everything was verified on a
+SEPARATE x86_64 build and the ARM file went to the shop on the assumption it
+behaved the same. That assumption broke twice in one day:
+
+- `abiFilters` silently failed to filter AAR libraries, shipping four ABIs;
+- narrowing the ABI list shipped an APK whose `lib/x86_64/` was empty, which
+  installed fine and died on launch with `libop-sqlite.so not found`.
+
+Both were PACKAGING faults. A packaging fault is invisible in the source, and
+invisible in a green build log — the only thing that catches one is installing
+the actual file and watching it start. So the release now carries every ABI, the
+emulator runs the same bytes the tablet gets, and the size is accepted. The user
+was asked directly and said size is not a problem.
+
+If size ever becomes one again, the way back is a per-ABI **split**
+(`splits { abi }`), which still produces a testable x86_64 artefact — NOT an
+ARM-only universal build.
+
+```
+./gradlew.bat assembleRelease                 → all four ABIs, ~122 MB (the shop)
+./gradlew.bat assembleRelease -PemulatorAbi=1 -PreactNativeArchitectures=x86_64
+                                              → x86_64 only, for fast iteration
+```
+
+**Cross-check of the exact file being sent** — `md5 ecd3085aad39ff822509dcaa6d066cc9`,
+installed on the emulator and driven through the app:
+
+| Checked | Result |
+|---|---|
+| Native libs | 20 per ABI × 4; `libop-sqlite`, `libreactnative`, `libhermes`, `libworklets` present in **every** ABI |
+| Launch | 0 fatal exceptions · `[db] sqlite holds 10 bill(s), ₹2,11,380 outstanding` |
+| Dashboard / Bills / Customers | ₹5,49,355 · 10 bills · ₹2,11,380 due — all three agree with the DB line |
+| Vehicle | Aug 2026, ₹17,100 EMI, month chips back to Feb 2025 |
+| Settings | `2.6 (build 8)` · `11 of 11 sounds ready · vibration supported` |
+| Billing | typed "Sk" → suggestion with **9876543210 prefilled** → 10 × 1000 kg @ ₹50 = **₹50,000** → typed "kod" → **Koderia** → Own → **saved ₹50,200** |
+| Ledger swipe-delete | removed that bill; 3 bills → 2, billed −₹50,200, balance −₹50,200 |
+| Data after it all | back to the baseline ₹5,49,355 / 10 bills exactly |
+
+**Testing on the real artefact is the point.** Every previous round verified a
+proxy build; this is the first release APK that was itself installed and driven
+before being handed over.
