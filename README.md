@@ -1,97 +1,127 @@
-This is a new [**React Native**](https://reactnative.dev) project, bootstrapped using [`@react-native-community/cli`](https://github.com/react-native-community/cli).
+# Ezzi Steels — Billing
 
-# Getting Started
+A billing app for an Indian steel / cement / hardware business, built for **one
+Android tablet in one shop**. No server, no accounts, no sync — everything lives
+in a SQLite file on the device.
 
-> **Note**: Make sure you have completed the [Set Up Your Environment](https://reactnative.dev/docs/set-up-your-environment) guide before proceeding.
+The shop bills daily, prints to a small-format printer, shares invoice PDFs on
+WhatsApp, and tracks who owes money. Invoices carry Hindi text.
 
-## Step 1: Start Metro
+React Native 0.80 · React 19.1 · TypeScript 5 · op-sqlite · React Navigation 7
 
-First, you will need to run **Metro**, the JavaScript build tool for React Native.
+---
 
-To start the Metro dev server, run the following command from the root of your React Native project:
+## Screens
 
-```sh
-# Using npm
-npm start
+| Tab | What it answers |
+|---|---|
+| **Billing** | Write a bill — TMT / Cement / Hardware, labour, freight, old balance → PDF, print, share |
+| **Bills** | What was billed and when. Swipe to edit, delete, or mark paid |
+| **Customers** | Who owes what. Tap through to a per-customer ledger and statement |
+| **Dashboard** | Billed vs received over 7 days / 30 days / quarter / year / all, with charts |
+| **Vehicle** | Freight earned by the shop's own truck against its EMI |
+| **Settings** | Rates, sound & vibration, backup & restore, app version |
 
-# OR using Yarn
-yarn start
+Vehicle and Settings sit behind the **More** button on the tab bar.
+
+---
+
+## Getting started
+
+```bash
+npm install --legacy-peer-deps
 ```
 
-## Step 2: Build and run your app
+`--legacy-peer-deps` is required: `react-native-print` declares a
+`react-native-windows` peer wanting React 19.2 against this project's 19.1.
+`react-native-windows` is not installed and the app is Android-only.
 
-With Metro running, open a new terminal window/pane from the root of your React Native project, and use one of the following commands to build and run your Android or iOS app:
-
-### Android
-
-```sh
-# Using npm
-npm run android
-
-# OR using Yarn
-yarn android
+```bash
+npm start                 # Metro
+npm run android           # debug build onto a connected device or emulator
+npm test                  # 120 unit tests
+npm run typecheck         # tsc over src/
 ```
 
-### iOS
+### Release build
 
-For iOS, remember to install CocoaPods dependencies (this only needs to be run on first clone or after updating native deps).
-
-The first time you create a new project, run the Ruby bundler to install CocoaPods itself:
-
-```sh
-bundle install
+```bash
+cd android && ./gradlew.bat assembleRelease
 ```
 
-Then, and every time you update your native dependencies, run:
+→ `android/app/build/outputs/apk/release/app-release.apk` (arm64-v8a + armeabi-v7a).
 
-```sh
-bundle exec pod install
+For the x86_64 emulator, add `-PemulatorAbi=1` — without it the build spends
+~15 minutes per ARM ABI compiling code the emulator cannot run.
+
+Bump `versionCode` / `versionName` in `android/app/build.gradle` **and**
+`src/core/config/version.ts` together on every build the shop installs. Settings
+→ About shows the version, which is the only way to tell on the tablet whether a
+sideload actually took.
+
+---
+
+## Architecture
+
+```
+src/
+  core/
+    db/            schema, connection, migrations (incl. the AsyncStorage import)
+    models/        branded Paise money, ids, customer-name normalisation
+    repositories/  customerRepo · billRepo · paymentRepo · vehicleRepo · settingsRepo
+    services/      pricing · invoice template · statement · backup · feedback
+    config/        rates, item types, letterheads, version
+  design/          tokens, theme, and ~25 components — the only source of colour,
+                   spacing, type and motion. Feature code imports nothing else.
+  features/        billing · bills · customers · reports · vehicle · settings · launch
 ```
 
-For more information, please visit [CocoaPods Getting Started guide](https://guides.cocoapods.org/using/getting-started.html).
+Three rules the codebase holds to:
 
-```sh
-# Using npm
-npm run ios
+- **Money is integer paise**, branded as `Paise`, formatted only at the display
+  edge. It was formatted strings parsed back with `parseFloat` in the version
+  this replaced.
+- **No arithmetic in a screen.** Every figure comes from `core/services/pricing.ts`,
+  whose parity tests re-implement the original float expressions and assert the
+  integer versions agree.
+- **Analytics count archived bills; balances do not.** "What did this shop sell?"
+  is history and does not change. "What is owed right now?" is exactly what
+  archiving takes a bill out of.
 
-# OR using Yarn
-yarn ios
-```
+Payments belong to the **customer**, not to an invoice — the shop takes ₹20,000
+against an account, not against bill #4. `payments.bill_id` records which bill
+the shop was pointing at, for display only; no balance reads it.
 
-If everything is set up correctly, you should see your new app running in the Android Emulator, iOS Simulator, or your connected device.
+---
 
-This is one way to run your app — you can also build it directly from Android Studio or Xcode.
+## Data
 
-## Step 3: Modify your app
+One SQLite file, `billing.db`, in the app's private storage. Migrations are
+additive and non-destructive, and run once at startup.
 
-Now that you have successfully run the app, let's make changes!
+The first launch after upgrading from the original AsyncStorage version imports
+every bill and ledger into SQLite **without deleting the originals**, and shows
+the shop a report of what came across.
 
-Open `App.tsx` in your text editor of choice and make some changes. When you save, your app will automatically update and reflect these changes — this is powered by [Fast Refresh](https://reactnative.dev/docs/fast-refresh).
+**Back up from Settings → Back up my data.** It writes one JSON file and opens
+the share sheet, so it can go to WhatsApp. Restore is additive — `INSERT OR
+IGNORE` inside one transaction — so restoring the wrong file can never overwrite
+a day's billing.
 
-When you want to forcefully reload, for example to reset the state of your app, you can perform a full reload:
+---
 
-- **Android**: Press the <kbd>R</kbd> key twice or select **"Reload"** from the **Dev Menu**, accessed via <kbd>Ctrl</kbd> + <kbd>M</kbd> (Windows/Linux) or <kbd>Cmd ⌘</kbd> + <kbd>M</kbd> (macOS).
-- **iOS**: Press <kbd>R</kbd> in iOS Simulator.
+## Installing over the shop's existing app
 
-## Congratulations! :tada:
+Same package name and same signing key means an **update**: `/data/data/com.billing/`
+is preserved and the import runs on first launch.
 
-You've successfully run and modified your React Native App. :partying_face:
+⚠️ **If Android refuses the install with a signature mismatch, do not uninstall.**
+The failed install is harmless; uninstalling wipes everything.
 
-### Now what?
+---
 
-- If you want to add this new React Native code to an existing application, check out the [Integration guide](https://reactnative.dev/docs/integration-with-existing-apps).
-- If you're curious to learn more about React Native, check out the [docs](https://reactnative.dev/docs/getting-started).
+## Notes for contributors
 
-# Troubleshooting
-
-If you're having issues getting the above steps to work, see the [Troubleshooting](https://reactnative.dev/docs/troubleshooting) page.
-
-# Learn More
-
-To learn more about React Native, take a look at the following resources:
-
-- [React Native Website](https://reactnative.dev) - learn more about React Native.
-- [Getting Started](https://reactnative.dev/docs/environment-setup) - an **overview** of React Native and how setup your environment.
-- [Learn the Basics](https://reactnative.dev/docs/getting-started) - a **guided tour** of the React Native **basics**.
-- [Blog](https://reactnative.dev/blog) - read the latest official React Native **Blog** posts.
-- [`@facebook/react-native`](https://github.com/facebook/react-native) - the Open Source; GitHub **repository** for React Native.
+`CLAUDE.md` is the working log — every decision, every bug and its cause, and the
+traps that cost a build to find. Read it before changing anything.
+`ARCHITECTURE_AUDIT.md` holds the original audit and the target architecture.

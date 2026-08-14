@@ -1,0 +1,18 @@
+<resources>
+    <!--
+        The app's canvas colour, matching palette.background in
+        src/design/tokens/colors.ts.
+
+        Android draws a "starting window" the moment the launcher icon is tapped —
+        before React Native exists, let alone our LaunchScreen. Its default is the
+        theme's plain white, so the first thing the shop saw was a white flash with
+        the app icon, and THEN our near-white launch screen: two different screens
+        in the first second. Painting the starting window the same colour makes the
+        handoff invisible — the icon appears to sit on the launch screen that then
+        animates.
+
+        Keep this in step with palette.background by hand; there is no way to share
+        a token across JS and Android resources.
+    -->
+    <color name="splash_background">#F4F4F2</color>
+</resources>

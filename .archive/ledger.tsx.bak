@@ -1,0 +1,685 @@
+// ledger.tsx
+
+import React, { useState, useEffect, useRef } from 'react';
+import { View, FlatList, StyleSheet, ScrollView, Pressable, Animated } from 'react-native';
+import { Text, TextInput, Card, Button, IconButton,Snackbar  } from 'react-native-paper';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Linking } from 'react-native';
+import { Swipeable } from 'react-native-gesture-handler';
+import FileViewer from 'react-native-file-viewer';
+import { Alert } from 'react-native';
+import ViewShot from "react-native-view-shot";
+import RNPrint from "react-native-print";
+import RNFS from 'react-native-fs';
+import { Vibration } from 'react-native';
+import { askClaude } from './claude';
+import { ledgerKey } from './src/core/storage/ledgerKey';
+import { Modal, ActivityIndicator, Share } from 'react-native';
+export default function CustomerLedgerScreen({ route }) {
+  const { customerName } = route.params;
+  const [transactions, setTransactions] = useState([]);
+  const [paidAmount, setPaidAmount] = useState('');
+  const [bills, setBills] = useState([]);
+  const [snackbarVisible, setSnackbarVisible] = useState(false);
+  const [snackbarMessage, setSnackbarMessage] = useState('');
+  const [aiMessage, setAiMessage] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [showAiModal, setShowAiModal] = useState(false);
+  const toTitleCase = (str) =>
+    str.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+
+  useEffect(() => {
+    loadLedger();
+  }, []);
+
+  const loadLedger = async () => {
+    const savedBills = JSON.parse(await AsyncStorage.getItem('savedBills') || '[]');
+    const customerBills = savedBills.filter(
+      b => b.name.trim().toLowerCase() === customerName.trim().toLowerCase()
+    );
+
+    setBills(customerBills);
+
+    const savedTransactions = JSON.parse(await AsyncStorage.getItem(ledgerKey(customerName)) || '[]');
+    setTransactions(savedTransactions);
+  };
+
+  const addPayment = async () => {
+    const amount = parseFloat(paidAmount);
+    if (isNaN(amount) || amount <= 0) return;
+
+    const newEntry = {
+      id: Date.now(),
+      type: 'given',
+      date: new Date().toISOString().split('T')[0],
+      amount,
+      timestamp: Date.now()
+    };
+
+    const updated = [newEntry, ...transactions];
+    setTransactions(updated);
+    setPaidAmount('');
+
+    await AsyncStorage.setItem(ledgerKey(customerName), JSON.stringify(updated));
+  };
+
+  const generateFollowUp = async () => {
+    if (totalDue <= 0) return;
+    setAiLoading(true);
+    setShowAiModal(true);
+
+    const lastBillDate = bills[0]?.date ?? 'recently';
+    const prompt = `You are a billing assistant for a steel materials business in India called TMT Billing.
+  Write a short, polite WhatsApp message in Hinglish (mix of Hindi and English, casual and respectful)
+  to follow up on a pending payment.
+  Customer name: ${customerName}
+  Amount due: ₹${totalDue.toFixed(2)}
+  Last bill date: ${lastBillDate}
+  Keep it under 3 lines. Do not use emojis excessively. Sound like a real business owner, not a bot.`;
+
+    const msg = await askClaude(prompt);
+    setAiMessage(msg);
+    setAiLoading(false);
+  };
+
+  const handlePrintScreen = async () => {
+    try {
+      const imagePath = await viewShotRef.current.capture();
+      console.log("Captured image at:", imagePath);
+      await RNPrint.print({ filePath: imagePath });
+    } catch (error) {
+      console.error("Error printing image:", error);
+      Alert.alert("Print Failed", "Could not print the screen.");
+    }
+  };
+
+  const formatDate = (dateStr) => {
+    const d = new Date(dateStr);
+    const day = d.getDate();
+    const month = d.toLocaleString('default', { month: 'short' });
+    const year = d.getFullYear();
+
+    const suffix =
+      day % 10 === 1 && day !== 11 ? 'st' :
+      day % 10 === 2 && day !== 12 ? 'nd' :
+      day % 10 === 3 && day !== 13 ? 'rd' : 'th';
+
+    return `${day}${suffix} ${month} ${year}`;
+  };
+
+  const totalOwed = bills.reduce((sum, b) => sum + parseFloat(b.amount), 0);
+  const totalPaid = transactions.reduce((sum, t) => t.type === 'given' ? sum + parseFloat(t.amount) : sum, 0);
+  const totalDue = totalOwed - totalPaid;
+
+  const viewShotRef = useRef();
+
+  return (
+    <View style={{ flex: 1, backgroundColor: '#FAFAFA' }}>
+      <ViewShot ref={viewShotRef} options={{ format: "jpg", quality: 1.0, result: "tmpfile" }}>
+        <ScrollView contentContainerStyle={{ padding: 12 }} keyboardShouldPersistTaps="handled"  >
+
+          {/* Header Card */}
+          <Card style={{
+            marginBottom: 16,
+            backgroundColor: '#FFFFFF',
+            borderRadius: 16,
+            elevation: 3,
+            shadowColor: '#000',
+            shadowOffset: { width: 0, height: 2 },
+            shadowOpacity: 0.1,
+            shadowRadius: 8,
+          }}>
+            <Card.Content style={{ padding: 20 }}>
+              <Text style={{
+                fontSize: 24,
+                fontWeight: 'bold',
+                color: '#000',
+                textAlign: 'center',
+                marginBottom: 16
+              }}>
+                {toTitleCase(customerName)}
+              </Text>
+
+              {/* Summary Stats */}
+              <View style={{
+                flexDirection: 'row',
+                justifyContent: 'space-around',
+                marginBottom: 16
+              }}>
+                <View style={{ alignItems: 'center' }}>
+                  <Text style={{ fontSize: 12, color: '#666', marginBottom: 4 }}>TOTAL BILLED</Text>
+                  <Text style={{ fontSize: 16, fontWeight: '600', color: '#000' }}>
+                    ₹{totalOwed.toFixed(2)}
+                  </Text>
+                </View>
+                <View style={{ alignItems: 'center' }}>
+                  <Text style={{ fontSize: 12, color: '#666', marginBottom: 4 }}>TOTAL PAID</Text>
+                  <Text style={{ fontSize: 16, fontWeight: '600', color: '#4CAF50' }}>
+                    ₹{totalPaid.toFixed(2)}
+                  </Text>
+                </View>
+                <View style={{ alignItems: 'center' }}>
+                  <Text style={{ fontSize: 12, color: '#666', marginBottom: 4 }}>BALANCE DUE</Text>
+                  <Text style={{
+                    fontSize: 18,
+                    fontWeight: 'bold',
+                    color: totalDue > 0 ? '#FF5722' : '#4CAF50'
+                  }}>
+                    ₹{totalDue.toFixed(2)}
+                  </Text>
+                </View>
+              </View>
+
+              {/* Payment Input */}
+              <View style={{
+                backgroundColor: '#F8F9FA',
+                padding: 16,
+                borderRadius: 12,
+                borderLeftWidth: 4,
+                borderLeftColor: '#6C5CE7'
+              }}>
+                <Text style={{
+                  fontSize: 14,
+                  fontWeight: '600',
+                  color: '#000',
+                  marginBottom: 12
+                }}>
+                  Record Payment
+                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                  <TextInput
+                    label="Amount Paid"
+                    value={paidAmount}
+                    onChangeText={setPaidAmount}
+                    keyboardType="numeric"
+                    keyboardShouldPersistTaps="handled"
+
+                    mode="outlined"
+                    style={{ flex: 1, marginRight: 12 }}
+                    theme={{
+                      colors: {
+                        primary: '#6C5CE7',
+                        background: '#FFFFFF',
+                        text: '#000',
+                        onSurfaceVariant: '#666'
+                      }
+                    }}
+                    textColor="#000"
+                    onSubmitEditing={addPayment}
+                    returnKeyType="done"
+                  />
+                  <Button
+                    mode="contained"
+                    onPress={addPayment}
+                    style={{
+                      backgroundColor: '#6C5CE7',
+                      borderRadius: 8,
+                      height: 56,
+                      justifyContent: 'center'
+                    }}
+                    labelStyle={{
+                      color: 'white',
+                      fontSize: 14,
+                      fontWeight: '600'
+                    }}
+                    disabled={!paidAmount.trim()}
+                  >
+                    Record
+                  </Button>
+                </View>
+              </View>
+            </Card.Content>
+          </Card>
+
+          {/* Transactions Section */}
+          <View style={{
+            backgroundColor: '#F1F3F4',
+            paddingHorizontal: 16,
+            paddingVertical: 8,
+            marginHorizontal: 0,
+            marginBottom: 12,
+            borderRadius: 8
+          }}>
+            <Text style={{
+              fontWeight: '600',
+              fontSize: 16,
+              color: '#000',
+              textAlign: 'center'
+            }}>
+              Payment History ({transactions.length})
+            </Text>
+          </View>
+
+          {transactions.length === 0 ? (
+            <View style={{
+              backgroundColor: '#FFFFFF',
+              padding: 32,
+              borderRadius: 16,
+              alignItems: 'center',
+              elevation: 2,
+              marginBottom: 16
+            }}>
+              <Text style={{ fontSize: 16, fontWeight: '600', color: '#666', marginBottom: 8 }}>
+                No Payments Recorded
+              </Text>
+              <Text style={{ fontSize: 14, color: '#999', textAlign: 'center' }}>
+                Add payments using the form above
+              </Text>
+            </View>
+          ) : (
+            <FlatList
+              data={transactions}
+              scrollEnabled={false}
+              renderItem={({ item, index }) => (
+                <Swipeable
+                  renderRightActions={() => (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', marginRight: 8 }}>
+                      <IconButton
+                        icon="delete"
+                        iconColor="white"
+                        size={20}
+                        containerColor="#F44336"
+                        onPress={async () => {
+                          Alert.alert('Delete Payment?', 'Are you sure you want to delete this payment record?', [
+                            { text: 'Cancel' },
+                            {
+                              text: 'Delete',
+                              onPress: async () => {
+                                const updated = [...transactions];
+                                updated.splice(index, 1);
+                                setTransactions(updated);
+                                await AsyncStorage.setItem(ledgerKey(customerName), JSON.stringify(updated));
+                              }
+                            }
+                          ]);
+                        }}
+                      />
+                    </View>
+                  )}
+                >
+                  <Card style={{
+                    marginBottom: 8,
+                    backgroundColor: '#FFFFFF',
+                    borderRadius: 12,
+                    elevation: 2,
+                    borderLeftWidth: 4,
+                    borderLeftColor: item.type === 'given' ? '#4CAF50' : '#FF5722',
+                    shadowColor: '#000',
+                    shadowOffset: { width: 0, height: 1 },
+                    shadowOpacity: 0.1,
+                    shadowRadius: 4,
+                  }}>
+                    <Card.Content style={{ paddingVertical: 12 }}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <View>
+                          <Text style={{ fontSize: 14, color: '#666', marginBottom: 2 }}>
+                            {formatDate(item.date)}
+                          </Text>
+                          <View style={{
+                            backgroundColor: item.type === 'given' ? '#E8F5E8' : '#FFEBEE',
+                            paddingHorizontal: 8,
+                            paddingVertical: 2,
+                            borderRadius: 8,
+                            alignSelf: 'flex-start'
+                          }}>
+                            <Text style={{
+                              fontSize: 10,
+                              fontWeight: '600',
+                              color: item.type === 'given' ? '#2E7D32' : '#D32F2F'
+                            }}>
+                              PAYMENT RECEIVED
+                            </Text>
+                          </View>
+                        </View>
+                        <Text style={{
+                          fontSize: 18,
+                          fontWeight: 'bold',
+                          color: item.type === 'given' ? '#4CAF50' : '#FF5722'
+                        }}>
+                          +₹{item.amount}
+                        </Text>
+                      </View>
+                    </Card.Content>
+                  </Card>
+                </Swipeable>
+              )}
+              keyExtractor={(item) => item.id?.toString() || Math.random().toString()}
+            />
+          )}
+
+          {/* Bills Section */}
+          <View style={{
+            backgroundColor: '#F1F3F4',
+            paddingHorizontal: 16,
+            paddingVertical: 8,
+            marginHorizontal: 0,
+            marginTop: 16,
+            marginBottom: 12,
+            borderRadius: 8
+          }}>
+            <Text style={{
+              fontWeight: '600',
+              fontSize: 16,
+              color: '#000',
+              textAlign: 'center'
+            }}>
+              Bills & Invoices ({bills.length})
+            </Text>
+          </View>
+
+          {bills.length === 0 ? (
+            <View style={{
+              backgroundColor: '#FFFFFF',
+              padding: 32,
+              borderRadius: 16,
+              alignItems: 'center',
+              elevation: 2,
+              marginBottom: 16
+            }}>
+              <Text style={{ fontSize: 16, fontWeight: '600', color: '#666', marginBottom: 8 }}>
+                No Bills Found
+              </Text>
+              <Text style={{ fontSize: 14, color: '#999', textAlign: 'center' }}>
+                Bills for this customer will appear here
+              </Text>
+            </View>
+          ) : (
+            <FlatList
+              data={bills.sort((a, b) => new Date(b.date) - new Date(a.date))}
+              scrollEnabled={false}
+              renderItem={({ item: bill, index }) => (
+                <Swipeable
+                      leftThreshold={120}
+                      ref={(ref) => { bill.swipeableRef = ref; }}
+                      renderLeftActions={(progress, dragX) => {
+                        const scale = dragX.interpolate({
+                          inputRange: [0, 120],
+                          outputRange: [1, 2.5],
+                          extrapolate: 'clamp',
+                        });
+
+                        const backgroundColor = dragX.interpolate({
+                          inputRange: [0, 80, 120],
+                          outputRange: ['#4CAF50', '#2E7D32', '#1B5E20'],
+                          extrapolate: 'clamp',
+                        });
+
+                        return (
+                          <View style={{
+                            flex: 1,
+                            backgroundColor: '#4CAF50',
+                            justifyContent: 'center',
+                            alignItems: 'center',
+                            paddingHorizontal: 20
+                          }}>
+                            <Animated.View>
+                              <IconButton
+                                icon="cash"
+                                iconColor="white"
+                                size={24}
+                                style={{
+                                  backgroundColor: backgroundColor,
+                                  transform: [{ scale }],
+                                }}
+                                onPress={async () => {
+                                  const billAmount = parseFloat(bill.amount);
+
+                                  const newEntry = {
+                                    id: Date.now(),
+                                    type: 'given',
+                                    date: new Date().toISOString().split('T')[0],
+                                    amount: billAmount,
+                                    timestamp: Date.now()
+                                  };
+
+                                  const updatedTransactions = [newEntry, ...transactions];
+                                  setTransactions(updatedTransactions);
+                                  await AsyncStorage.setItem(ledgerKey(customerName), JSON.stringify(updatedTransactions));
+
+                                  setSnackbarMessage(`₹${billAmount} payment recorded for bill dated ${formatDate(bill.date)}`);
+                                  setSnackbarVisible(true);
+
+                                  Vibration.vibrate(100);
+
+                                  // Close the swipeable after payment
+                                  bill.swipeableRef && bill.swipeableRef.close();
+                                }}
+                              />
+                            </Animated.View>
+                          </View>
+                        );
+                      }}
+                      onSwipeableLeftOpen={() => {
+                        setTimeout(async () => {
+                          const billAmount = parseFloat(bill.amount);
+
+                          const newEntry = {
+                            id: Date.now(),
+                            type: 'given',
+                            date: new Date().toISOString().split('T')[0],
+                            amount: billAmount,
+                            timestamp: Date.now()
+                          };
+
+                          const updatedTransactions = [newEntry, ...transactions];
+                          setTransactions(updatedTransactions);
+                          await AsyncStorage.setItem(ledgerKey(customerName), JSON.stringify(updatedTransactions));
+
+                          setSnackbarMessage(`₹${billAmount} payment recorded for bill dated ${formatDate(bill.date)}`);
+                          setSnackbarVisible(true);
+
+                          Vibration.vibrate(100);
+
+                          // Close the swipeable after payment
+                          bill.swipeableRef && bill.swipeableRef.close();
+                        }, 0);
+                      }}
+                      renderRightActions={() => (
+                        <View style={{ flexDirection: 'row', alignItems: 'center', marginRight: 8 }}>
+                          <IconButton
+                            icon="delete"
+                            iconColor="white"
+                            size={20}
+                            containerColor="#F44336"
+                            onPress={async () => {
+                              Alert.alert('Delete Bill?', 'Are you sure you want to delete this bill?', [
+                                { text: 'Cancel' },
+                                {
+                                  text: 'Delete',
+                                  onPress: async () => {
+                                    const updated = bills.filter((b, i2) => i2 !== index);
+                                    setBills(updated);
+                                    const allBills = JSON.parse(await AsyncStorage.getItem('savedBills') || '[]');
+                                    const newAllBills = allBills.filter(b =>
+                                      !(
+                                        b.name.trim().toLowerCase() === customerName.trim().toLowerCase() &&
+                                        b.date === bill.date &&
+                                        b.amount === bill.amount &&
+                                        b.timestamp === bill.timestamp
+                                      )
+                                    );
+
+                                    await AsyncStorage.setItem('savedBills', JSON.stringify(newAllBills));
+                                    try {
+                                      await RNFS.unlink(bill.pdfUri);
+                                      console.log('Deleted file:', bill.pdfUri);
+                                    } catch (error) {
+                                      console.log('Error deleting file:', error);
+                                    }
+                                  }
+                                }
+                              ]);
+                            }}
+                          />
+                        </View>
+                      )}
+                    >
+                  <Pressable
+                    onPress={async () => {
+                      const uri = bill.pdfUri || bill.filePath;
+                      console.log("Trying to open:", uri);
+
+                      if (!uri) {
+                        Alert.alert("Missing File", "This bill has no PDF path saved.");
+                        return;
+                      }
+
+                      const exists = await RNFS.exists(uri);
+                      if (!exists) {
+                        Alert.alert("Missing File", "This PDF no longer exists on device.");
+                        return;
+                      }
+
+                      try {
+                        await FileViewer.open(uri, {
+                          showOpenWithDialog: true,
+                          type: 'application/pdf',
+                        });
+                      } catch (error) {
+                        console.error("Failed to open PDF:", error);
+                        Alert.alert("Error", "Could not open the PDF file.");
+                      }
+                    }}
+                  >
+                    <Card style={{
+                      marginBottom: 8,
+                      backgroundColor: '#FFFFFF',
+                      borderRadius: 12,
+                      elevation: 2,
+                      borderLeftWidth: 4,
+                      borderLeftColor: '#FF9800',
+                      shadowColor: '#000',
+                      shadowOffset: { width: 0, height: 1 },
+                      shadowOpacity: 0.1,
+                      shadowRadius: 4,
+                    }}>
+                      <Card.Content style={{ paddingVertical: 12 }}>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <View>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
+                              <IconButton
+                                icon="file-pdf-box"
+                                iconColor="#FF9800"
+                                size={20}
+                                style={{ margin: 0, marginRight: 4 }}
+                              />
+                              <Text style={{ fontSize: 14, color: '#666' }}>
+                                {formatDate(bill.date)}
+                              </Text>
+                            </View>
+                            <View style={{
+                              backgroundColor: '#FFF3E0',
+                              paddingHorizontal: 8,
+                              paddingVertical: 2,
+                              borderRadius: 8,
+                              alignSelf: 'flex-start'
+                            }}>
+                              <Text style={{
+                                fontSize: 10,
+                                fontWeight: '600',
+                                color: '#F57C00'
+                              }}>
+                                TAP TO VIEW PDF
+                              </Text>
+                            </View>
+                          </View>
+                          <Text style={{
+                            fontSize: 18,
+                            fontWeight: 'bold',
+                            color: '#000'
+                          }}>
+                            ₹{bill.amount}
+                          </Text>
+
+                        </View>
+                      </Card.Content>
+                    </Card>
+                  </Pressable>
+                </Swipeable>
+              )}
+              keyExtractor={(item) => item.timestamp?.toString() || Math.random().toString()}
+            />
+          )}
+
+        </ScrollView>
+      </ViewShot>
+        <View style={{
+               backgroundColor: '#FFFFFF',
+               padding: 12,
+               borderTopWidth: 1,
+               borderTopColor: '#F1F3F4',
+               elevation: 8
+             }}>
+               {totalDue > 0 && (
+                 <Button
+                   mode="contained"
+                   onPress={generateFollowUp}
+                   icon="robot"
+                   style={{ backgroundColor: '#6C5CE7', borderRadius: 8 }}
+                   textColor="#fff"
+                 >
+                   AI Follow-up Message
+                 </Button>
+               )}
+             </View>
+
+             {/* AI Modal — lives here, outside everything else */}
+             <Modal visible={showAiModal} transparent animationType="slide">
+               <View style={{
+                 flex: 1, justifyContent: 'flex-end',
+                 backgroundColor: 'rgba(0,0,0,0.4)'
+               }}>
+                 <View style={{
+                   backgroundColor: '#fff', borderTopLeftRadius: 20,
+                   borderTopRightRadius: 20, padding: 24
+                 }}>
+                   <Text style={{ fontWeight: 'bold', fontSize: 16, marginBottom: 12, color: '#000' }}>
+                     🤖 AI Follow-up Message
+                   </Text>
+                   {aiLoading
+                     ? <ActivityIndicator size="large" color="#6C5CE7" />
+                     : <>
+                         <Text style={{
+                           backgroundColor: '#F8F9FA', padding: 16,
+                           borderRadius: 12, color: '#000', fontSize: 14, lineHeight: 22
+                         }}>{aiMessage}</Text>
+                         <Button mode="contained" onPress={() => Share.share({ message: aiMessage })}
+                           style={{ marginTop: 16, backgroundColor: '#25D366' }}>
+                           Share on WhatsApp
+                         </Button>
+                         <Button mode="outlined" onPress={() => setShowAiModal(false)}
+                           style={{ marginTop: 8 }}>
+                           Close
+                         </Button>
+                       </>
+                   }
+                 </View>
+               </View>
+             </Modal>
+
+      {/* Print Button */}
+      <View style={{
+        backgroundColor: '#FFFFFF',
+        padding: 12,
+        borderTopWidth: 1,
+        borderTopColor: '#F1F3F4',
+        elevation: 8
+      }}>
+
+      </View>
+
+      <Snackbar
+      visible={snackbarVisible}
+      onDismiss={() => setSnackbarVisible(false)}
+      duration={3000}
+      action={{
+        label: 'Close',
+        onPress: () => setSnackbarVisible(false),
+      }}
+      style={{ marginBottom: 60 }} // Account for the print button area
+    >
+      {snackbarMessage}
+    </Snackbar>
+    </View>
+  );
+}

@@ -1,6 +1,29 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!--
+      No storage permissions.
+
+      This used to declare MANAGE_EXTERNAL_STORAGE, READ_EXTERNAL_STORAGE and
+      WRITE_EXTERNAL_STORAGE. Google restricts MANAGE_EXTERNAL_STORAGE to file
+      managers and backup tools, so a billing app declaring it gets rejected from
+      the Play Store outright.
+
+      None of it was needed. Invoices are written to the app's own external
+      directory (Android/data/<pkg>/files/Bills), which requires no permission;
+      printing reads that file directly and sharing goes through
+      react-native-share's FileProvider. See core/services/invoice/index.ts.
+
+      The two removals below are not redundant: react-native-fs declares
+      WRITE_EXTERNAL_STORAGE in its own manifest, and the merger folds it into the
+      app unless it is explicitly removed. RNFS keeps working — every path this app
+      touches is inside its own directory.
+    -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove" />
 
     <application
       android:name=".MainApplication"
@@ -9,7 +32,8 @@
       android:roundIcon="@mipmap/ic_launcher_round"
       android:allowBackup="false"
       android:theme="@style/AppTheme"
-      android:supportsRtl="true">
+      android:supportsRtl="true"
+      >
       <activity
         android:name=".MainActivity"
         android:label="@string/app_name"

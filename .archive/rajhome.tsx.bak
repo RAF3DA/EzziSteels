@@ -1,0 +1,851 @@
+//home.tsx
+import React, { useState, useRef } from "react";
+import {
+  View,
+  FlatList,
+  StyleSheet,
+  Keyboard,
+  KeyboardAvoidingView,
+  Platform,
+  TouchableWithoutFeedback,
+  Pressable,
+  ScrollView,
+} from "react-native";
+import {
+  TextInput,
+  Button,
+  Card,
+  Text,
+  Chip,
+  IconButton,
+  RadioButton,
+  Switch,
+} from "react-native-paper";
+import DateTimePicker from "@react-native-community/datetimepicker";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import RNPrint from "react-native-print";
+import { Vibration } from "react-native";
+import { LayoutAnimation, UIManager } from 'react-native';
+import Share from 'react-native-share';
+import RNFS from 'react-native-fs'; // if not already installed: npm install react-native-fs
+import RNHTMLtoPDF from 'react-native-html-to-pdf'; // install this
+import { LogBox } from 'react-native';
+import { PermissionsAndroid, Alert } from 'react-native';
+import { Linking } from 'react-native';
+
+LogBox.ignoreLogs([
+  'Text strings must be rendered within a <Text> component',
+  'Each child in a list should have a unique "key" prop'
+]);
+
+
+UIManager.setLayoutAnimationEnabledExperimental?.(true);
+
+
+const bhariTypes = [
+    { type: "L.Chain 3 mm", thickness: 4, color: "#b2dfdb" },
+    { type: "L.Chain 4 mm", thickness: 6, color: "#b2dfdb" },
+    { type: "L.Chain 5 mm", thickness: 8, color: "#b2dfdb" },
+    { type: "L.Chain 6 mm", thickness: 10, color: "#b2dfdb" },
+    { type: "Ring(3/8)", thickness: 10, color: "#b2dfdb" },
+    { type: "Ring(5/16)", thickness: 10, color: "#b2dfdb" },
+    { type: "Ring(1/2)", thickness: 10, color: "#b2dfdb" },
+    { type: "Ring(5/8)", thickness: 10, color: "#b2dfdb" },
+    { type: "B. Kadi", thickness: 10, color: "#b2dfdb" },
+    { type: "H. Pass(GI)", thickness: 10, color: "#b2dfdb" },
+    { type: "H. Pass(MS)", thickness: 10, color: "#b2dfdb" },
+    { type: "GI Patti", thickness: 10, color: "#b2dfdb" }
+
+
+];
+
+const headerOptions = ["", "", ""];
+
+const requestStoragePermission = async () => {
+  if (Platform.OS === 'android') {
+    const sdkInt = Platform.constants?.Release || Platform.Version;
+
+    if (sdkInt >= 30) {
+      const granted = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.MANAGE_EXTERNAL_STORAGE);
+      if (!granted) {
+        Alert.alert(
+          'Permission Required',
+          'Please enable "All Files Access" in Settings for this app to save or share PDFs.',
+          [
+            {
+              text: 'Open Settings',
+              onPress: () => Linking.openSettings(),
+              style: 'default'
+            },
+            {
+              text: 'Cancel',
+              style: 'cancel'
+            }
+          ]
+        );
+        return false;
+      }
+      return true;
+    } else {
+      const granted = await PermissionsAndroid.requestMultiple([
+        PermissionsAndroid.PERMISSIONS.WRITE_EXTERNAL_STORAGE,
+        PermissionsAndroid.PERMISSIONS.READ_EXTERNAL_STORAGE,
+      ]);
+
+      return granted['android.permission.WRITE_EXTERNAL_STORAGE'] === 'granted' &&
+             granted['android.permission.READ_EXTERNAL_STORAGE'] === 'granted';
+    }
+  }
+  return true;
+};
+
+export default function RajHome() {
+  const [customerName, setCustomerName] = useState("");
+  const [date, setDate] = useState(new Date());
+  const [showDatePicker, setShowDatePicker] = useState(false);
+  const [entries, setEntries] = useState([]);
+  const [current, setCurrent] = useState({ type: "6 mm", bharis: "", weight: "", rate: "" });
+  const [freight, setFreight] = useState("");
+  const [oldBalance, setOldBalance] = useState("");
+  const [unloadingChecked, setUnloadingChecked] = useState(false);
+  const [headerTitle, setHeaderTitle] = useState("Moira TMT");
+  const [showSettings, setShowSettings] = useState(false);
+
+  const weightRef = useRef();
+  const rateRef = useRef();
+  const bharisRef = useRef();
+
+
+  const theme = {
+    colors: {
+      primary: themeColor,
+      background: "#fff",
+      surface: "#fff",
+      text: "#000",
+    },
+  };
+
+  const labourBaseTypes = bhariTypes.map(bt => bt.type); // already defined
+
+    const bhariEntries = entries.filter(e => labourBaseTypes.includes(e.type));
+    const totalBharis = bhariEntries.reduce((sum, e) => sum + parseInt(e.bharis || "0"), 0);
+
+
+  const totalAmount = entries.reduce((sum, e) => sum + e.amount, 0);
+  const totalWeight = entries.reduce((sum, e) => {
+    const weight = parseFloat(e.weight);
+    return sum + (isNaN(weight) ? 0 : weight);
+  }, 0);
+
+
+  const formatDate = (d) => {
+    const year = d.getFullYear();
+    const month = (d.getMonth() + 1).toString().padStart(2, '0');
+    const day = d.getDate().toString().padStart(2, '0');
+    return `${year}-${month}-${day}`; // ISO format: "2025-07-14"
+  };
+
+
+  // Used for display (what user sees)
+  const getDisplayDate = (d) => {
+    const day = String(d.getDate()).padStart(2, '0');
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const year = d.getFullYear();
+    return `${day}-${month}-${year}`; // Shown in UI
+  };
+
+
+
+  const [cementMode, setCementMode] = useState(false);
+  const [hardwareMode, setHardwareMode] = useState(false);
+
+  const themeColor = cementMode ? '#faa614' : hardwareMode ? '#888' : '#e30981';
+
+  const labourLoading = totalBharis > 0 ? (20 * totalBharis).toFixed(2) : "0";
+  const labourUnloading = totalBharis > 0 && unloadingChecked ? (20 * totalBharis).toFixed(2) : "0";
+
+  const grandTotal =
+    totalAmount +
+    parseFloat(freight || "0") +
+    parseFloat(oldBalance || "0");
+
+
+
+  const addEntry = () => {
+      Keyboard.dismiss();
+    const { type, weight, rate, bharis } = current;
+   const r = parseFloat(rate);
+   const b = parseInt(bharis);
+   const w = parseFloat(weight);
+
+    if (!type) return;
+
+    if (cementMode && (isNaN(r) || isNaN(b) || b <= 0)) return;
+
+    if (hardwareMode && !(
+      (!isNaN(w) && !isNaN(r)) ||
+      (!isNaN(b) && !isNaN(r)) ||
+      (!isNaN(w) && !isNaN(b))
+    )) return;
+
+    if (!cementMode && !hardwareMode && (isNaN(w) || isNaN(r))) return;
+
+    let rawAmount = 0;
+
+    if (cementMode) {
+      rawAmount = b * r;
+    } else if (hardwareMode) {
+      if (!isNaN(w) && !isNaN(r)) rawAmount = w * r;
+      else if (!isNaN(b) && !isNaN(r)) rawAmount = b * r;
+      else if (!isNaN(w) && !isNaN(b)) rawAmount = w * b;
+    } else {
+      rawAmount = !isNaN(w) ? w * r : 0;
+    }
+
+   const amount = Math.ceil(rawAmount); // ✅ always round UP to next rupee
+
+    Vibration.vibrate(50);
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+
+    setEntries([...entries, { ...current, amount }]);
+    setCurrent({ type: cementMode ? "Wonder" : "6 mm", weight: "", rate: "", bharis: "" });
+
+//     setTimeout(() => bharisRef.current?.focus(), 100);
+
+  };
+
+
+  const clearAll = () => {
+    setEntries([]);
+    setCurrent({ type: "6 mm", weight: "", rate: "", bharis: "" });
+    setFreight("");
+    setOldBalance("");
+    setCustomerName("");
+    setDate(new Date());
+    setUnloadingChecked(false);
+  };
+
+
+
+  const sharePDF = async () => {
+    const htmlContent = `
+       <html>
+         <head>
+           <meta name="viewport" content="width=100mm, initial-scale=1.0">
+           <style>
+             @page {
+               size: A4 portrait;
+               margin: 30mm 20mm 20mm 20mm;
+             }
+             html, body {
+               margin: 0;
+               padding: 0;
+               height: 119mm;
+               width: 100mm;
+               font-family: Arial, sans-serif;
+               font-size: 18px;
+               color: #000;
+             }
+             .content {
+               height: 119mm;
+               width: 150mm;
+               box-sizing: border-box;
+               padding: 1mm;
+               position: relative;
+             }
+             h2 {
+               text-align: center;
+               font-size: 20px;
+               margin: 0 20px 20px 0;
+             }
+             .header {
+               display: flex;
+               justify-content: space-between;
+               font-size: 20px;
+               margin-bottom: 8px;
+             }
+             table {
+               width: 100%;
+               border-collapse: collapse;
+               margin-top: 2px;
+             }
+             th, td {
+               font-size: 18px;
+               padding: 30px;
+               text-align: left;
+               border: 1px solid #000;
+             }
+             .summary-table {
+               width: 100%;
+               margin-top: 2px;
+               table-layout: fixed;
+             }
+             .summary-table td {
+               padding: 2px 0;
+               text-align: right;
+             }
+
+             .grand-total {
+               margin-top: 12px;
+               text-align: right;
+               font-size: 20px;
+               font-weight: bold;
+             }
+           </style>
+         </head>
+         <body>
+           <div class="content">
+             <h2>Raj Traders</h2>
+             <div class="header">
+               <span>Customer: ${customerName}</span>
+               <span>Date: ${getDisplayDate(date)}</span>
+             </div>
+
+             <table>
+               <tr><th>Type</th><th>Qty</th><th>Weight</th><th>Rate/bag</th><th>Amount</th></tr>
+               ${entries.map(e => `
+                 <tr>
+                   <td>${e.type}</td>
+                   <td>${e.bharis}</td>
+                   <td>${e.weight}</td>
+                   <td>${e.rate}</td>
+                   <td>${e.amount.toFixed(2)}</td>
+                 </tr>
+               `).join('')}
+               <tr style="font-weight: bold;">
+                 <td colspan="2"></td>
+                 <td>Total ${totalWeight.toFixed(1)} kg</td>
+                 <td colspan="2"></td>
+               </tr>
+             </table>
+             <div class="grand-total">
+               Grand Total: ₹${grandTotal.toFixed(2)}
+             </div>
+           </div>
+         </body>
+       </html>
+       `;
+
+         try {
+             const file = await RNHTMLtoPDF.convert({
+               html:htmlContent,
+               fileName: `Bill_${customerName.replace(/\s+/g, '_')}_${Date.now()}.pdf`,
+               directory: 'Downloads',
+               base64: false,
+             });
+
+             const destPath = `${RNFS.DownloadDirectoryPath}/Bill_${customerName}_${Date.now()}.pdf`;
+             await RNFS.copyFile(file.filePath, destPath);
+
+             const billToSave = {
+               name: customerName,
+               date: formatDate(date),
+               amount: grandTotal.toFixed(2),
+               pdfUri: destPath,
+               timestamp: Date.now(),
+             };
+
+             const prev = JSON.parse(await AsyncStorage.getItem('savedBills') || '[]');
+             await AsyncStorage.setItem('savedBills', JSON.stringify([...prev, billToSave]));
+
+             await Share.open({
+               url: `file://${destPath}`,
+               type: 'application/pdf',
+               failOnCancel: false,
+             });
+           } catch (error) {
+             console.error("Error while sharing PDF:", error);
+             Alert.alert("Share Failed", "Could not share the PDF file.");
+           }
+
+  };
+
+
+
+  return (
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+        <TouchableWithoutFeedback keyboardShouldPersistTaps="always">
+
+          <ScrollView contentContainerStyle={{ padding: 12,paddingBottom: 80,  backgroundColor: '#FAFAFA'}} keyboardShouldPersistTaps="handled">
+            <FlatList
+              keyboardShouldPersistTaps="handled"
+              ListHeaderComponent={
+                <>
+
+                  <Text variant="headlineMedium" style={[styles.heading]}>Billing</Text>
+
+
+                  <Card style={[styles.card, {
+                          backgroundColor: '#FFFFFF',
+                          borderLeftWidth: 4,
+                          borderLeftColor: themeColor,
+                          marginVertical: 4
+                        }]}>
+
+                    <Card.Content>
+                        <TextInput
+                        theme={{ colors: { primary: '#000', onSurfaceVariant: '#000' } }}
+                          label="Customer Name"
+                          value={customerName}
+                          onChangeText={setCustomerName}
+                          mode="outlined"
+                          style={styles.input}
+                          returnKeyType="next"
+                          onSubmitEditing={() => bharisRef.current?.focus()}
+                          textColor="#000"
+                        />
+
+                      <Pressable onPress={() => setShowDatePicker(true)}>
+                        <TextInput theme={{ colors: { primary: '#000', onSurfaceVariant: '#000' } }} label="Date" value={getDisplayDate(date)} mode="outlined" editable={false} style={styles.input} textColor="#000"/>
+                      </Pressable>
+
+                      {showDatePicker && (
+                        <DateTimePicker
+                          value={date}
+                          mode="date"
+                          display="default"
+                          onChange={(event, selectedDate) => {
+                            setShowDatePicker(false);
+                            if (selectedDate) setDate(selectedDate);
+                          }}
+                        />
+                      )}
+
+
+
+                     {showSettings && (
+                       <RadioButton.Group onValueChange={setHeaderTitle} value={headerTitle}>
+                         {headerOptions.map((h) => (
+                           <Pressable key={h} onPress={() => setHeaderTitle(h)} style={styles.checkboxRow}>
+                             <RadioButton value={h} color={themeColor} />
+                             <Text style={{ color: "#000" }}>{h}</Text>
+
+                           </Pressable>
+                         ))}
+                       </RadioButton.Group>
+
+                     )}
+
+
+
+                    </Card.Content>
+                </Card>
+
+                <Card style={[styles.card, {
+  backgroundColor: '#FFFFFF',
+  borderLeftWidth: 4,
+  borderLeftColor: themeColor,
+  marginVertical: 4
+}]}>
+
+                    <Card.Content>
+
+                      <View style={{ flexDirection: "row", justifyContent: "space-between", marginBottom: 8 }}>
+
+                        <View style={{ flexDirection: "row", alignItems: "center" }}>
+                          <Text style={{ marginRight: 8,color: "#000"  }}>Ship Chain Mode</Text>
+                          <Switch
+                            value={hardwareMode}
+                            onValueChange={(value) => {
+                              setHardwareMode(value);
+                              if (value) {
+                                setCementMode(false);
+                                setUnloadingChecked(false);
+                              }
+                            }}
+                            color="#888"
+                            trackColor={{ false: '#ccc', true: '#ddd' }}
+                          />
+                        </View>
+                      </View>
+
+
+
+                      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }} keyboardShouldPersistTaps="always">
+                        {(cementMode
+                          ? ["Wonder", "MyCem", "JK Super","Ambuja","Uttam"]
+                          : hardwareMode
+                            ?[
+                               "S.Chain 2 mm",
+                               "S.Chain 3 mm",
+                               "S.Chain 4 mm",
+                               "S.Chain 5 mm",
+                               "S.Chain 6 mm",
+                               "S.Chain 8 mm",
+                               "S.Chain 10 mm",
+                               "S.Chain 12 mm",
+                               "P. Hook",
+                               "R. Nails(1.5)",
+                               "R. Nails(2)",
+                               "R. Nails(2.5)",
+                               "R. Nails(3)",
+                               "R. Nails(4)",
+                               "R. Nails(5)",
+                               "R. Nails(6)",
+                               "Shoe Tacks",
+                               "Wire Nails(6 G.)",
+                               "Wire Nails(8 G.)",
+                               "Wire Nails(10 G.)",
+                               "Wire Nails(12 G.)",
+                               "Wire Nails(14 G.)",
+                               "U Nails(10 G.)",
+                               "U Nails(12 G.)",
+                               "D Nails(2)",
+                               "D Nails(2.5)",
+                               "D Nails(3)",
+                               "P Pin(17 G)",
+                               "P Pin(19 G)",
+                               "Phawda",
+                               "Pick Axe",
+                               "Crow Bar",
+                               "M. Khila",
+                               "T. Kabja",
+                               "GI Wiser(5/16)",
+                               "GI Wiser(3/16)",
+                               "GI Wiser(1/4)",
+                               "Shutter Kunda"
+                             ]
+
+                            : bhariTypes.map(bt => bt.type)
+                        ).map((type) => (
+
+
+                          <View
+                            key={type}
+                            style={{
+                              borderWidth: current.type === type ? 2 : 0,
+                              borderColor: current.type === type ? themeColor : 'transparent',
+                              marginRight: 8,
+                              padding: 12,
+                              minWidth: 70,
+                              alignItems: 'center',
+                              backgroundColor: current.type === type ? `${themeColor}20` : '#F1F3F4',
+                              borderRadius: 20,
+                              elevation: current.type === type ? 4 : 1,
+                              shadowColor: current.type === type ? themeColor : '#000',
+                              shadowOffset: { width: 0, height: 2 },
+                              shadowOpacity: current.type === type ? 0.3 : 0.1,
+                              shadowRadius: 4,
+                            }}
+                          >
+                        }}
+                          >
+
+                            <Pressable
+                              onPress={() => {
+                                setCurrent({ ...current, type });
+                                setTimeout(() => bharisRef.current?.focus(), 50); // re-focus after selection
+                              }}
+                            >
+                              {totalBharis>0 && (
+                                <View
+                                  style={{
+                                    height: bhariTypes.find(bt => bt.type === type)?.thickness || 2,
+                                    width: 40,
+                                    backgroundColor: '#333',
+                                    marginBottom: 4,
+                                  }}
+                                />
+                              )}
+                              <Text style={{ fontSize: 14, color: '#000' }}>{type}</Text>
+
+                            </Pressable>
+                          </View>
+                        ))}
+
+
+
+                      </ScrollView>
+                      {cementMode ? (
+                        <View style={styles.inlineRow}>
+                          <TextInput
+                          theme={{ colors: { primary: '#000', onSurfaceVariant: '#000' } }}
+                            label="Qty"
+                            value={current.bharis}
+                            keyboardType="decimal-pad"
+                            onChangeText={(text) => setCurrent({ ...current, bharis: text })}
+                            style={styles.smallInput}
+                            textColor="black"
+                            returnKeyType="next"
+                            ref={bharisRef}
+                            onSubmitEditing={() => rateRef.current?.focus()}
+                            keyboardShouldPersistTaps="handled"
+
+                          />
+                          <TextInput
+                          theme={{ colors: { primary: '#000', onSurfaceVariant: '#000' } }}
+                            label="Rate"
+                            value={current.rate}
+                            keyboardType="decimal-pad"
+                            ref={rateRef}
+                            onChangeText={(text) => setCurrent({ ...current, rate: text })}
+                            style={styles.smallInput}
+                            textColor="#000"
+                            returnKeyType="done"
+                            onSubmitEditing={addEntry}
+                            keyboardShouldPersistTaps="handled"
+
+
+                          />
+                        </View>
+                      ) : hardwareMode? (
+                        <View style={styles.inlineRow}>
+                          <TextInput
+                          theme={{ colors: { primary: '#000', onSurfaceVariant: '#000' } }}
+                            label="Qty"
+                            value={current.bharis}
+                            ref={bharisRef}
+                            keyboardType="decimal-pad"
+                            onChangeText={(text) => setCurrent({ ...current, bharis: text })}
+                            style={styles.smallInput}
+                            returnKeyType="next"
+                            onSubmitEditing={() => weightRef.current.focus()}
+                            textColor="#000"
+                            keyboardShouldPersistTaps="handled"
+
+
+                          />
+
+                          <TextInput
+                          theme={{ colors: { primary: '#000', onSurfaceVariant: '#000' } }}
+                            label="₹/bag"
+                            value={current.rate}
+                            keyboardType="decimal-pad"
+                            onChangeText={(text) => setCurrent({ ...current, rate: text })}
+                            style={styles.smallInput}
+                            ref={rateRef}
+                            returnKeyType="done"
+                            textColor="#000"
+                            returnKeyType="done"
+                            onSubmitEditing={addEntry}
+                            keyboardShouldPersistTaps="handled"
+
+
+                          />
+                        </View>
+                        ): (
+                            <View style={styles.inlineRow}>
+                              <TextInput
+                              theme={{ colors: { primary: '#000', onSurfaceVariant: '#000' } }}
+                                label="Qty"
+                                value={current.bharis}
+                                ref={bharisRef}
+                                keyboardType="decimal-pad"
+                                onChangeText={(text) => setCurrent({ ...current, bharis: text })}
+                                style={styles.smallInput}
+                                onSubmitEditing={() => weightRef.current.focus()}
+                                textColor="#000"
+                                returnKeyType="next"
+                                keyboardShouldPersistTaps="handled"
+
+                              />
+                              <TextInput
+                              theme={{ colors: { primary: '#000', onSurfaceVariant: '#000' } }}
+                                label="Wt"
+                                value={current.weight}
+                                keyboardType="decimal-pad"
+                                onChangeText={(text) => setCurrent({ ...current, weight: text })}
+                                style={styles.smallInput}
+                                ref={weightRef}
+                                returnKeyType="next"
+                                onSubmitEditing={() => rateRef.current.focus()}
+                                textColor="#000"
+                                keyboardShouldPersistTaps="handled"
+
+                              />
+                              <TextInput
+                              theme={{ colors: { primary: '#000', onSurfaceVariant: '#000' } }}
+                                label="₹/bag"
+                                value={current.rate}
+                                keyboardType="decimal-pad"
+                                onChangeText={(text) => setCurrent({ ...current, rate: text })}
+                                style={styles.smallInput}
+                                ref={rateRef}
+                                returnKeyType="done"
+                                onSubmitEditing={addEntry}
+                                keyboardShouldPersistTaps="handled"
+                                textColor="#000"
+                              />
+                            </View>
+
+
+                      )}
+
+                      <Button
+                        mode="contained"
+                        onPress={addEntry}
+                        style={{
+                          marginTop: 16,
+                          borderRadius: 12,
+                          elevation: 2,
+                          backgroundColor: themeColor,
+                        }}
+                      >
+                        Add Entry
+                      </Button>
+
+                    </Card.Content>
+                  </Card>
+                </>
+              }
+              data={entries}
+              keyExtractor={(_, index) => index.toString()}
+             renderItem={({ item, index }) => (
+               <Card style={[styles.card, {
+                          backgroundColor: '#FFFFFF',
+                          borderLeftWidth: 4,
+                          borderLeftColor: themeColor,
+                          marginVertical: 4
+                        }]}>
+                 <Card.Content style={styles.entryRow}>
+                   <Text style={{ flex: 1, color:'#000' }}>
+                     {item.type} - {item.bharis} Qty - {item.weight} kg × ₹{item.rate}/- = ₹{item.amount.toFixed(2)}
+                   </Text>
+                   <Pressable onPress={() => {
+                     const updated = [...entries];
+                     updated.splice(index, 1);
+                     setEntries(updated);
+                   }}>
+                     <Text style={{ fontSize: 16, color: 'red', marginLeft: 8 }}>❌</Text>
+                   </Pressable>
+
+                 </Card.Content>
+               </Card>
+             )}
+
+              ListFooterComponent={
+                <>
+
+
+                  <Card style={[styles.card, {
+                          backgroundColor: '#FFFFFF',
+                          borderLeftWidth: 4,
+                          borderLeftColor: themeColor,
+                          marginVertical: 4
+                        }]}>
+
+                    <Card.Content>
+                    <View style={{ borderTopWidth: 1, borderColor: '#ccc', marginVertical: 8 }} />
+                      <Text style={{ color: "#000" }} variant="titleMedium">Summary</Text>
+                      <Text style={{ color: "#000" }}>Qty: {totalBharis}</Text>
+                      <Text style={{ color: "#000" }}>Total Weight: {totalWeight.toFixed(1)} kg</Text>
+                      )}
+
+                      <Text style={{ color: "#000" }}>Grand Total: ₹{grandTotal.toFixed(2)}</Text>
+                    </Card.Content>
+                  </Card>
+                </>
+              }
+            />
+
+
+          </ScrollView>
+
+        </TouchableWithoutFeedback>
+         <View style={[styles.stickyFooter, { backgroundColor: '#FFFFFF' }]}>
+
+                        <Button mode="contained" onPress={sharePDF} style={[styles.button, { backgroundColor: cementMode ? '#b88021' : themeColor }]} textColor="#fff">
+                          Share
+                        </Button>
+                        <Button mode="outlined" onPress={clearAll} style={styles.button}>
+                          <Text style={{color:"black"}}>Clear</Text>
+                        </Button>
+                    </View>
+      </KeyboardAvoidingView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: "#ffe4ec",
+    padding: 12,
+  },
+  heading: {
+    marginBottom: 16,
+    fontWeight: "bold",
+    textAlign: "center",
+    color:"black"
+  },
+  card: {
+    marginBottom: 12,
+    borderRadius: 16,
+    elevation: 2,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 8,
+  },
+  chip: {
+    marginRight: 8,
+    minHeight: 48,
+    minWidth: 48,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+  },
+
+  label: {
+    marginBottom: 8,
+  },
+  input: {
+    marginBottom: 12,
+    backgroundColor: '#F8F9FA',
+    textColor:"black"
+  },
+  inlineRow: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  smallInput: {
+    flex: 1,
+    marginRight: 6,
+    backgroundColor: '#F8F9FA',
+    textColor:"black"
+
+  },
+  entryCard: {
+    marginBottom: 6,
+    backgroundColor: "#fce4ec",
+  },
+  entryRow: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  button: {
+    flex: 1,
+    marginHorizontal: 4,
+  },
+  stickyFooter: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    flexDirection: "row",
+    justifyContent: "space-between",
+    paddingVertical: 16,
+    paddingHorizontal: 20,
+    backgroundColor: "#FFFFFF",
+    borderTopWidth: 0,
+    shadowColor: "#000",
+    shadowOpacity: 0.15,
+    shadowOffset: { width: 0, height: -4 },
+    shadowRadius: 12,
+    elevation: 12,
+    zIndex: 10,
+  },
+
+  checkboxRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginBottom: 4,
+  },
+  switchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 8,
+  },
+
+
+});

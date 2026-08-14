@@ -16,8 +16,9 @@ class MainApplication : Application(), ReactApplication {
       object : DefaultReactNativeHost(this) {
         override fun getPackages(): List<ReactPackage> =
             PackageList(this).packages.apply {
-              // Packages that cannot be autolinked yet can be added manually here, for example:
-              // add(MyReactNativePackage())
+              // App-local modules are not autolinked — autolinking only scans
+              // node_modules — so FeedbackPackage is registered by hand.
+              add(FeedbackPackage())
             }
 
         override fun getJSMainModuleName(): String = "index"

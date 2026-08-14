@@ -1,0 +1,105 @@
+// AIOrders.tsx — Parse email/WhatsApp orders with AI
+import React, { useState } from 'react';
+import { View, ScrollView, ActivityIndicator, Alert } from 'react-native';
+import { Text, TextInput, Button, Card } from 'react-native-paper';
+import { askClaude } from './claude';
+
+export default function AIOrdersScreen() {
+  const [rawText, setRawText] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [parsedItems, setParsedItems] = useState<any[]>([]);
+
+  const parseOrder = async () => {
+    if (!rawText.trim()) return;
+    setLoading(true);
+    setParsedItems([]);
+
+    const prompt = `You are a billing parser for a steel/TMT bar business in India.
+Parse this order message and extract line items.
+Return ONLY a JSON array, no explanation, no markdown. Format:
+[{"type":"10 mm","bharis":10,"weight":60,"rate":52}]
+
+Fields: type (rod size like "6 mm","8 mm","10 mm","12 mm"), bharis (number of rods), weight (kg, number), rate (₹ per kg, number).
+Use null for unknown fields.
+
+Order message:
+"""
+${rawText}
+"""`;
+
+    try {
+      const result = await askClaude(prompt);
+      const cleaned = result.replace(/```json|```/g, '').trim();
+      const items = JSON.parse(cleaned);
+      setParsedItems(items);
+    } catch (e) {
+      Alert.alert('Parse Error', 'Could not parse the order. Try again.');
+    }
+    setLoading(false);
+  };
+
+  return (
+    <ScrollView style={{ flex: 1, backgroundColor: '#FAFAFA' }}
+      contentContainerStyle={{ padding: 16 }}>
+      <Text style={{ fontSize: 20, fontWeight: 'bold', color: '#000', marginBottom: 8 }}>
+        📧 AI Order Parser
+      </Text>
+      <Text style={{ color: '#666', marginBottom: 16, fontSize: 13 }}>
+        Paste a WhatsApp message or email order — AI will extract the line items automatically.
+      </Text>
+
+      <TextInput
+        label="Paste order message here..."
+        value={rawText}
+        onChangeText={setRawText}
+        multiline
+        numberOfLines={6}
+        mode="outlined"
+        style={{ backgroundColor: '#fff', marginBottom: 12 }}
+        textColor="#000"
+        theme={{ colors: { primary: '#6C5CE7', onSurfaceVariant: '#666' } }}
+      />
+
+      <Button
+        mode="contained"
+        onPress={parseOrder}
+        icon="robot"
+        style={{ backgroundColor: '#6C5CE7', marginBottom: 16 }}
+        disabled={loading}
+      >
+        Parse with AI
+      </Button>
+
+      {loading && <ActivityIndicator size="large" color="#6C5CE7" style={{ marginTop: 20 }} />}
+
+      {parsedItems.length > 0 && (
+        <>
+          <Text style={{ fontWeight: 'bold', color: '#000', marginBottom: 8 }}>
+            ✅ Parsed {parsedItems.length} item(s):
+          </Text>
+          {parsedItems.map((item, i) => (
+            <Card key={i} style={{
+              marginBottom: 8, backgroundColor: '#fff',
+              borderLeftWidth: 4, borderLeftColor: '#6C5CE7'
+            }}>
+              <Card.Content>
+                <Text style={{ fontWeight: '600', color: '#000' }}>{item.type}</Text>
+                <Text style={{ color: '#444' }}>
+                  {item.bharis} nos · {item.weight} kg · ₹{item.rate}/kg
+                </Text>
+              </Card.Content>
+            </Card>
+          ))}
+          <Button
+            mode="contained"
+            icon="arrow-right"
+            style={{ backgroundColor: '#e30981', marginTop: 8 }}
+            onPress={() => Alert.alert('Ready!', 'In production this loads directly into the billing screen.')}
+          >
+            Load into Billing
+          </Button>
+        </>
+      )}
+    </ScrollView>
+  );
+}

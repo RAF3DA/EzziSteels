@@ -1,0 +1,1162 @@
+import React, { useState, useEffect } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  TouchableOpacity,
+  FlatList,
+  SafeAreaView,
+  Dimensions,
+  ScrollView
+} from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useFocusEffect } from '@react-navigation/native';
+import { useCallback } from 'react';
+import { LineChart, BarChart } from 'react-native-chart-kit';
+import { BlurView } from '@react-native-community/blur';
+
+
+const formatIndianCurrency = (amount) => {
+  if (amount >= 10000000) { // 1 crore
+    return `₹${(amount / 10000000).toFixed(1)} Cr`;
+  } else if (amount >= 100000) { // 1 lakh
+    return `₹${(amount / 100000).toFixed(1)} L`;
+  } else if (amount >= 1000) { // 1 thousand
+    return `₹${(amount / 1000).toFixed(1)} K`;
+  } else {
+    return `₹${Math.round(amount)}`;
+  }
+};
+
+const formatWeight = (kg) => {
+  if (kg >= 100000) { // 1 lakh kg
+    return `${(kg / 100000).toFixed(1)} L kg`;
+  } else if (kg >= 1000) { // 1 ton
+    return `${(kg / 1000).toFixed(1)} T`;
+  } else {
+    return `${Math.round(kg)} kg`;
+  }
+};
+const SalesTab = () => {
+  const [dateRangeVisible, setDateRangeVisible] = useState(false);
+  const [categoryVisible, setCategoryVisible] = useState(false);
+  const [selectedDateRange, setSelectedDateRange] = useState('All time');
+  const [selectedCategory, setSelectedCategory] = useState('All Categories');
+  const [salesData, setSalesData] = useState({
+    totalSales: 0,
+    totalQuantity: 0,
+    cementBags: 0,
+    hardwarePcs: 0,
+    tmtBars: 0,
+    tmtWeight: 0,
+  });
+  const [bills, setBills] = useState([]);
+  const [chartData, setChartData] = useState(null);
+  const [groupedBarChartData, setGroupedBarChartData] = useState(null);
+
+  const sariyaTypes = ['6 mm','8 mm','10 mm','12 mm','16 mm','20 mm','25 mm'];
+  const cementTypes = ['Wonder','MyCem','JK Super','Ambuja','Shree'];
+  const hardwareTypes = ['B/W', 'Keel','Tape','Block','WaterProof'];
+
+  const dateRangeOptions = [
+    'All time',
+    'Last 30 days',
+    'Last 6 months',
+    'This year',
+    'Last 7 days',
+    'Last 3 months',
+  ];
+
+  const categoryOptions = [
+    'All Categories',
+    'Sariya',
+    'Cement',
+    'Hardware',
+  ];
+
+  // Fixed color palettes with proper rgba values
+  const categoryColors = {
+    'Sariya': [
+      'rgba(255, 153, 153, 0.8)', // Light red
+      'rgba(255, 127, 127, 0.8)',
+      'rgba(255, 102, 102, 0.8)',
+      'rgba(255, 77, 77, 0.8)',
+      'rgba(255, 51, 51, 0.8)',
+      'rgba(255, 26, 26, 0.8)',
+      'rgba(255, 0, 0, 0.8)'      // Red
+    ],
+    'Cement': [
+      'rgba(255, 235, 153, 0.8)', // Light yellow
+      'rgba(255, 230, 128, 0.8)',
+      'rgba(255, 224, 102, 0.8)',
+      'rgba(255, 219, 77, 0.8)',
+      'rgba(255, 214, 51, 0.8)',
+      'rgba(255, 209, 26, 0.8)',
+      'rgba(255, 204, 0, 0.8)'    // Yellow
+    ],
+    'Hardware': [
+      'rgba(153, 255, 153, 0.8)', // Light green
+      'rgba(128, 255, 128, 0.8)',
+      'rgba(102, 255, 102, 0.8)',
+      'rgba(77, 255, 77, 0.8)',
+      'rgba(51, 255, 51, 0.8)',
+      'rgba(26, 255, 26, 0.8)',
+      'rgba(0, 255, 0, 0.8)'      // Green
+    ],
+    'All Categories': [
+      'rgba(255, 153, 153, 0.8)', // Sariya - Red
+      'rgba(255, 235, 153, 0.8)', // Cement - Yellow
+      'rgba(153, 255, 153, 0.8)'  // Hardware - Green
+    ]
+  };
+
+  // Function to determine which category an item type belongs to
+  const getItemCategory = (itemType) => {
+    if (sariyaTypes.includes(itemType)) return 'Sariya';
+    if (cementTypes.includes(itemType)) return 'Cement';
+    if (hardwareTypes.includes(itemType)) return 'Hardware';
+    return null;
+  };
+
+  // Get item types based on selected category
+  const getItemTypesForCategory = (category) => {
+    switch (category) {
+      case 'Sariya':
+        return sariyaTypes;
+      case 'Cement':
+        return cementTypes;
+      case 'Hardware':
+        return hardwareTypes;
+      case 'All Categories':
+        return ['Sariya', 'Cement', 'Hardware'];
+      default:
+        return [];
+    }
+  };
+
+  // Check if an entry matches the selected category
+  const entryMatchesCategory = (entry) => {
+    if (selectedCategory === 'All Categories') return true;
+    const itemCategory = getItemCategory(entry.type);
+    return itemCategory === selectedCategory;
+  };
+
+  // Add a refresh function to reload data
+  const refreshData = () => {
+    loadBills();
+  };
+
+  // Load bills from AsyncStorage
+  useEffect(() => {
+    loadBills();
+  }, []);
+
+  // Recalculate data when filters change
+  useEffect(() => {
+    calculateSalesData();
+    generateChartData();
+    generateGroupedBarChartData();
+  }, [bills, selectedDateRange, selectedCategory]);
+
+  useFocusEffect(
+    useCallback(() => {
+        refreshData();
+    }, [])
+  );
+
+  const loadBills = async () => {
+    try {
+      // Load all bills (active + archived) for complete sales history
+      const allBills = JSON.parse(await AsyncStorage.getItem('savedBills') || '[]');
+
+      console.log('Loaded bills for sales:', {
+        totalBills: allBills.length,
+        active: allBills.filter(b => b.status === 'active').length,
+        archived: allBills.filter(b => b.status === 'archived').length
+      });
+
+      setBills(allBills);  // ✅ Use all bills for sales analytics
+    } catch (error) {
+      console.error('Error loading bills:', error);
+    }
+  };
+
+  const getDateRangeInDays = (range) => {
+    switch (range) {
+      case 'Last 7 days': return 7;
+      case 'Last 30 days': return 30;
+      case 'Last 3 months': return 90;
+      case 'Last 6 months': return 180;
+      case 'This year': return 365;
+      case 'All time': return Infinity;
+      default: return 30;
+    }
+  };
+
+  const isWithinDateRange = (billTimestamp) => {
+    if (selectedDateRange === 'All time') return true;
+    const days = getDateRangeInDays(selectedDateRange);
+    const cutoffDate = Date.now() - (days * 24 * 60 * 60 * 1000);
+    return billTimestamp >= cutoffDate;
+  };
+
+  const calculateSalesData = () => {
+    console.log('=== CALCULATING SALES DATA ===');
+    console.log('Total bills:', bills.length);
+    console.log('Selected date range:', selectedDateRange);
+    console.log('Selected category:', selectedCategory);
+
+    const dateFilteredBills = bills.filter(bill =>
+      bill.timestamp &&
+      isWithinDateRange(bill.timestamp) &&
+      new Date(bill.timestamp) >= new Date('2025-08-01')
+    );
+
+
+    console.log('Date filtered bills:', dateFilteredBills.length);
+
+    let totalSales = 0;
+    let cementBags = 0;
+    let hardwarePcs = 0;
+    let tmtBars = 0;
+    let tmtWeight = 0;
+    let totalQuantity = 0;
+
+    dateFilteredBills.forEach((bill, billIndex) => {
+      console.log(`Processing bill ${billIndex + 1}:`, {
+        timestamp: new Date(bill.timestamp).toDateString(),
+        entriesCount: bill.entries?.length || 0
+      });
+
+      if (bill.entries && Array.isArray(bill.entries)) {
+        bill.entries.forEach((entry, entryIndex) => {
+          if (entryMatchesCategory(entry)) {
+            const bharis = parseFloat(entry.bharis || 0);
+            const rate = parseFloat(entry.rate || 0);
+            const weight = parseFloat(entry.weight || 0);
+            const itemCategory = getItemCategory(entry.type);
+
+            console.log(`  Entry ${entryIndex + 1}:`, {
+              type: entry.type,
+              category: itemCategory,
+              bharis,
+              weight,
+              rate,
+            });
+
+            let entryAmount = 0;
+
+            if (itemCategory === 'Cement') {
+              cementBags += bharis;
+              entryAmount = bharis * rate;
+            } else if (itemCategory === 'Hardware') {
+              hardwarePcs += bharis;
+              // Check if entry has a pre-calculated amount
+              entryAmount = parseFloat(entry.amount || 0) || (weight * rate);
+            } else if (itemCategory === 'Sariya') {
+              tmtBars += bharis;
+              tmtWeight += weight;
+              entryAmount = weight * rate;
+            }
+
+            console.log(`    Calculated amount: ₹${entryAmount}`);
+            totalSales += entryAmount;
+            totalQuantity += bharis;
+          }
+        });
+      }
+    });
+
+    console.log('=== FINAL TOTALS ===');
+    console.log('Total Sales:', totalSales);
+    console.log('Total Quantity:', totalQuantity);
+    console.log('Cement Bags:', cementBags);
+    console.log('Hardware Pcs:', hardwarePcs);
+    console.log('TMT Bars:', tmtBars);
+    console.log('TMT Weight:', tmtWeight);
+
+    setSalesData({
+      totalSales,
+      totalQuantity,
+      cementBags,
+      hardwarePcs,
+      tmtBars,
+      tmtWeight,
+    });
+  };
+
+  // Helper function to get the grouping key based on date range
+  const getGroupingKey = (date, dateRange) => {
+    const d = new Date(date);
+
+    switch (dateRange) {
+      case 'Last 7 days':
+      case 'Last 30 days':
+        return d.toISOString().split('T')[0];
+
+      case 'Last 3 months':
+      case 'Last 6 months':
+        const mondayOfWeek = new Date(d);
+        const day = d.getDay();
+        const diff = d.getDate() - day + (day === 0 ? -6 : 1);
+        mondayOfWeek.setDate(diff);
+        return mondayOfWeek.toISOString().split('T')[0];
+
+      case 'This year':
+      case 'All time':
+      default:
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    }
+  };
+
+  // Helper function to format labels based on grouping
+  const formatLabel = (dateKey, dateRange) => {
+    switch (dateRange) {
+      case 'Last 7 days':
+      case 'Last 30 days':
+        const dailyDate = new Date(dateKey);
+        return `${dailyDate.getDate()}/${dailyDate.getMonth() + 1}`;
+
+      case 'Last 3 months':
+      case 'Last 6 months':
+        const weekDate = new Date(dateKey);
+        return `${weekDate.getDate()}/${weekDate.getMonth() + 1}`;
+
+      case 'This year':
+      case 'All time':
+      default:
+        const [year, month] = dateKey.split('-');
+        const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+                          'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        return `${monthNames[parseInt(month) - 1]} ${year.slice(-2)}`;
+    }
+  };
+
+  const generateChartData = () => {
+    if (!bills.length) {
+      setChartData(null);
+      return;
+    }
+
+    const dateFilteredBills = bills.filter(bill =>
+      bill.timestamp && isWithinDateRange(bill.timestamp) &&
+      new Date(bill.timestamp) >= new Date('2025-08-01')
+
+    );
+
+    const salesByPeriod = {};
+
+    dateFilteredBills.forEach(bill => {
+      const date = new Date(bill.timestamp);
+      const periodKey = getGroupingKey(date, selectedDateRange);
+
+      if (!salesByPeriod[periodKey]) {
+        salesByPeriod[periodKey] = 0;
+      }
+
+      if (bill.entries && Array.isArray(bill.entries)) {
+        bill.entries.forEach(entry => {
+          if (entryMatchesCategory(entry)) {
+            const bharis = parseFloat(entry.bharis || 0);
+            const weight = parseFloat(entry.weight || 0);
+            const rate = parseFloat(entry.rate || 0);
+
+            const itemCategory = getItemCategory(entry.type);
+            let entryAmount = 0;
+
+            if (itemCategory === 'Sariya') {
+              entryAmount = weight * rate;
+            } else if (itemCategory === 'Cement') {
+              entryAmount = bharis * rate;
+            } else if (itemCategory === 'Hardware') {
+              entryAmount = parseFloat(entry.amount || 0) || (weight * rate);
+            }
+
+            salesByPeriod[periodKey] += entryAmount;
+          }
+        });
+      }
+    });
+
+    const sortedPeriods = Object.keys(salesByPeriod).sort();
+
+    if (sortedPeriods.length === 0) {
+      setChartData(null);
+      return;
+    }
+
+    let maxDataPoints;
+    switch (selectedDateRange) {
+      case 'Last 7 days': maxDataPoints = 7; break;
+      case 'Last 30 days': maxDataPoints = 15; break;
+      case 'Last 3 months': maxDataPoints = 12; break;
+      case 'Last 6 months': maxDataPoints = 12; break;
+      case 'This year': maxDataPoints = 12; break;
+      case 'All time': maxDataPoints = 12; break;
+      default: maxDataPoints = 10;
+    }
+
+    const labels = sortedPeriods.slice(-maxDataPoints).map(period =>
+      formatLabel(period, selectedDateRange)
+    );
+
+    const data = sortedPeriods.slice(-maxDataPoints).map(period =>
+      salesByPeriod[period]
+    );
+
+    setChartData({
+      labels,
+      datasets: [{
+        data,
+        color: (opacity = 1) => `rgba(255, 71, 87, ${opacity})`,
+        strokeWidth: 3
+      }]
+    });
+  };
+
+  // FIXED: Enhanced function to generate dynamic grouped bar chart data
+  const generateGroupedBarChartData = () => {
+    console.log('=== GENERATING BAR CHART DATA ===');
+    console.log('Bills count:', bills.length);
+    console.log('Selected category:', selectedCategory);
+    console.log('Selected date range:', selectedDateRange);
+
+    if (!bills.length) {
+      setGroupedBarChartData(null);
+      return;
+    }
+
+    const dateFilteredBills = bills.filter(bill =>
+      bill.timestamp &&
+      isWithinDateRange(bill.timestamp) &&
+      new Date(bill.timestamp) >= new Date('2025-08-01')
+    );
+
+
+    console.log('Date filtered bills:', dateFilteredBills.length);
+
+    const itemTypes = getItemTypesForCategory(selectedCategory);
+    console.log('Item types for category:', itemTypes);
+
+    const salesByPeriodAndType = {};
+
+    dateFilteredBills.forEach((bill, billIndex) => {
+      const date = new Date(bill.timestamp);
+      const periodKey = getGroupingKey(date, selectedDateRange);
+
+      if (!salesByPeriodAndType[periodKey]) {
+        salesByPeriodAndType[periodKey] = {};
+        itemTypes.forEach(type => {
+          salesByPeriodAndType[periodKey][type] = 0;
+        });
+      }
+
+      console.log(`Processing bill ${billIndex + 1} for period ${periodKey}`);
+
+      if (bill.entries && Array.isArray(bill.entries)) {
+        bill.entries.forEach((entry, entryIndex) => {
+          let itemKey;
+
+          if (selectedCategory === 'All Categories') {
+            // Group by category
+            itemKey = getItemCategory(entry.type);
+          } else {
+            // Group by specific item type within category
+            if (entryMatchesCategory(entry)) {
+              itemKey = entry.type;
+            }
+          }
+
+          if (itemKey && salesByPeriodAndType[periodKey][itemKey] !== undefined) {
+            const bharis = parseFloat(entry.bharis || 0);
+            const weight = parseFloat(entry.weight || 0);
+            const rate = parseFloat(entry.rate || 0);
+            const itemCategory = getItemCategory(entry.type);
+
+            console.log(`    Entry ${entryIndex + 1}:`, {
+              type: entry.type,
+              category: itemCategory,
+              itemKey,
+              bharis,
+              weight,
+              rate,
+            });
+
+            let entryAmount = 0;
+
+            if (selectedCategory === 'All Categories') {
+              // Calculate amount based on category
+              if (itemCategory === 'Sariya') {
+                entryAmount = weight * rate;
+              } else if (itemCategory === 'Cement') {
+                entryAmount = bharis * rate;
+              } else if (itemCategory === 'Hardware') {
+                entryAmount = parseFloat(entry.amount || 0) || (weight * rate);
+              }
+            } else {
+              // Calculate amount for specific category
+              if (itemCategory === 'Sariya') {
+                entryAmount = weight * rate;
+              } else if (itemCategory === 'Cement') {
+                entryAmount = bharis * rate;
+              } else if (itemCategory === 'Hardware') {
+                entryAmount = parseFloat(entry.amount || 0) || (weight * rate);
+              }
+            }
+
+            console.log(`      Adding ₹${entryAmount} to ${itemKey} for period ${periodKey}`);
+            if (selectedCategory === 'Sariya') {
+              salesByPeriodAndType[periodKey][itemKey] += weight;
+            } else {
+              salesByPeriodAndType[periodKey][itemKey] += entryAmount;
+            }
+          }
+        });
+      }
+    });
+
+    console.log('Sales by period and type:', salesByPeriodAndType);
+
+    const sortedPeriods = Object.keys(salesByPeriodAndType).sort();
+
+    if (sortedPeriods.length === 0) {
+      console.log('No periods found, setting chart data to null');
+      setGroupedBarChartData(null);
+      return;
+    }
+
+    // For better visibility, let's use fewer periods for bar chart
+    const maxDataPoints = Math.min(6, sortedPeriods.length);
+    const recentPeriods = sortedPeriods.slice(-maxDataPoints);
+
+    console.log('Recent periods:', recentPeriods);
+
+    const labels = recentPeriods.map(period =>
+      formatLabel(period, selectedDateRange)
+    );
+
+    console.log('Chart labels:', labels);
+
+    // FIXED: Create datasets for each item type with proper color formatting
+    const colors = categoryColors[selectedCategory] || categoryColors['All Categories'];
+
+    // Prepare data array with colors for each bar
+    const barData = [];
+
+    recentPeriods.forEach(period => {
+      itemTypes.forEach((itemType, index) => {
+        const value = salesByPeriodAndType[period][itemType] || 0;
+        if (value > 0) {
+          barData.push(Math.round(value));
+        } else {
+          barData.push(0);
+        }
+      });
+    });
+
+    // Create color array for bars
+    const barColors = [];
+    recentPeriods.forEach(period => {
+      itemTypes.forEach((itemType, index) => {
+        barColors.push(colors[index % colors.length]);
+      });
+    });
+
+    const chartData = {
+      labels,
+      datasets: [{
+        data: barData,
+        colors: barColors.map(color => () => color) // Function format required by react-native-chart-kit
+      }]
+    };
+
+    console.log('Final bar chart data:', chartData);
+    console.log('Bar colors:', barColors);
+
+    // Add validation to ensure data is reasonable
+    const hasValidData = barData.some(value => value > 0);
+
+    if (hasValidData) {
+      setGroupedBarChartData(chartData);
+    } else {
+      console.log('No valid data found for bar chart');
+      setGroupedBarChartData(null);
+    }
+  };
+
+  const formatCurrency = (amount) => {
+    return `₹${Math.round(amount).toLocaleString('en-IN')}`;
+  };
+
+  const formatQuantity = (quantity, unit) => {
+    const rounded = Math.round(quantity);
+    return `${rounded.toLocaleString('en-IN')} ${unit}`;
+  };
+
+  const renderDropdownOverlay = (visible, setVisible, options, setValue, position) => {
+    if (!visible) return null;
+
+    return (
+      <BlurView
+        blurType="light"
+        blurAmount={10}
+        reducedTransparencyFallbackColor="white"
+        style={[
+          styles.dropdownOverlay,
+          position === 'right' ? styles.dropdownRight : styles.dropdownLeft
+        ]}
+      >
+        <FlatList
+          data={options}
+          keyExtractor={(item) => item}
+          renderItem={({ item }) => (
+            <TouchableOpacity
+              style={styles.dropdownItem}
+              onPress={() => {
+                setValue(item);
+                setVisible(false);
+              }}
+            >
+              <Text style={styles.dropdownItemText}>{item}</Text>
+            </TouchableOpacity>
+          )}
+          showsVerticalScrollIndicator={false}
+        />
+      </BlurView>
+    );
+  };
+
+  // Generate legend items based on current selection
+  const getLegendItems = () => {
+    const itemTypes = getItemTypesForCategory(selectedCategory);
+    const colors = categoryColors[selectedCategory] || categoryColors['All Categories'];
+
+    return itemTypes.map((itemType, index) => ({
+      name: itemType,
+      color: colors[index % colors.length].replace('0.8', '1') // Make legend colors solid
+    }));
+  };
+
+  return (
+    <ScrollView>
+      <SafeAreaView style={styles.container}>
+
+        {/* Filter Section */}
+        <View style={styles.filterSection}>
+          <View style={styles.pickerContainer}>
+            <TouchableOpacity
+              style={[styles.pickerButton, dateRangeVisible && styles.pickerButtonActive]}
+              onPress={() => {
+                setDateRangeVisible(!dateRangeVisible);
+                setCategoryVisible(false);
+              }}
+            >
+              <Text style={styles.pickerText}>{selectedDateRange}</Text>
+              <Text style={styles.pickerArrow}>▼</Text>
+            </TouchableOpacity>
+
+            {renderDropdownOverlay(
+              dateRangeVisible,
+              setDateRangeVisible,
+              dateRangeOptions,
+              setSelectedDateRange,
+              'left'
+            )}
+          </View>
+
+          <View style={styles.pickerContainer}>
+            <TouchableOpacity
+              style={[styles.pickerButton, categoryVisible && styles.pickerButtonActive]}
+              onPress={() => {
+                setCategoryVisible(!categoryVisible);
+                setDateRangeVisible(false);
+              }}
+            >
+              <Text style={styles.pickerText}>{selectedCategory}</Text>
+              <Text style={styles.pickerArrow}>▼</Text>
+            </TouchableOpacity>
+
+            {renderDropdownOverlay(
+              categoryVisible,
+              setCategoryVisible,
+              categoryOptions,
+              setSelectedCategory,
+              'right'
+            )}
+          </View>
+        </View>
+
+        <View style={styles.summarySection}>
+          <View style={styles.summaryRow}>
+            <View style={[styles.summaryCard, styles.totalSalesCard]}>
+              <Text style={styles.totalSalesCard}>Total Sales</Text>
+              <Text style={styles.cardValue}>{formatCurrency(salesData.totalSales)}</Text>
+            </View>
+
+            <View style={[styles.summaryCard, styles.totalQuantityCard]}>
+              <Text style={styles.totalQuantityCard}>Total Quantity</Text>
+              <Text style={styles.cardValue}>{formatQuantity(salesData.totalQuantity, 'items')}</Text>
+            </View>
+          </View>
+
+          <View style={styles.summaryRow}>
+            <View style={[styles.summaryCard, styles.sariyaCard]}>
+              <Text style={styles.sariyaCard}>Sariya</Text>
+              <Text style={styles.cardValue}>{formatQuantity(salesData.tmtWeight, 'Kgs')}</Text>
+            </View>
+
+            <View style={[styles.summaryCard, styles.cementCard]}>
+              <Text style={styles.cementCard}>Cement</Text>
+              <Text style={styles.cardValue}>{formatQuantity(salesData.cementBags, 'bags')}</Text>
+            </View>
+
+            <View style={[styles.summaryCard, styles.hardwareCard]}>
+              <Text style={styles.hardwareCard}>Hardware</Text>
+              <Text style={styles.cardValue}>{formatQuantity(salesData.hardwarePcs, 'pcs')}</Text>
+            </View>
+          </View>
+
+          {/* Line Chart Section */}
+          {chartData && (
+            <View style={styles.chartSection}>
+              <Text style={styles.chartTitle}>Sales Trend</Text>
+              <LineChart
+                data={chartData}
+                width={Dimensions.get('window').width - 32}
+                height={220}
+                yAxisLabel="₹"
+                yAxisSuffix=""
+                yAxisInterval={1}
+                chartConfig={{
+                  backgroundColor: '#ffffff',
+                  backgroundGradientFrom: '#ffffff',
+                  backgroundGradientTo: '#ffffff',
+                  decimalPlaces: 0,
+                  color: (opacity = 1) => `rgba(108, 92, 231, ${opacity})`,
+                  labelColor: (opacity = 1) => `rgba(51, 51, 51, ${opacity})`,
+                  style: {
+                    borderRadius: 16
+                  },
+                  propsForDots: {
+                    r: "4",
+                    strokeWidth: "2",
+                    stroke: "#ff4757"
+                  },
+                  propsForBackgroundLines: {
+                    strokeDasharray: "",
+                    stroke: "#f0f0f0",
+                    strokeWidth: 1
+                  }
+                }}
+                bezier
+                style={styles.chart}
+              />
+            </View>
+          )}
+          {!groupedBarChartData && (
+              <View style={styles.chartSection}>
+                <Text style={styles.chartTitle}>No Data Available for line chart</Text>
+                <Text style={styles.noDataText}>
+                  No sales data found for the selected filters. Try adjusting your date range or category selection.
+                </Text>
+              </View>
+            )}
+
+          {/* FIXED: Enhanced Bar Chart Section with proper color handling */}
+          {groupedBarChartData && groupedBarChartData.datasets.length > 0 && (
+            <View style={styles.chartSection}>
+              <Text style={styles.chartTitle}>
+                {selectedCategory === 'All Categories'
+                  ? 'Category-wise Sales Comparison'
+                  : `${selectedCategory} Item-wise Sales Comparison`
+                }
+              </Text>
+
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={true}
+                contentContainerStyle={{ paddingRight: 20 }}
+              >
+                {/* Create individual bars for each item */}
+                {getItemTypesForCategory(selectedCategory).map((itemType, index) => {
+                  const colors = categoryColors[selectedCategory] || categoryColors['All Categories'];
+                  const itemColor = colors[index % colors.length];
+
+                  // Calculate total for this item across all periods
+                  const itemTotal = groupedBarChartData.labels.reduce((sum, label, periodIndex) => {
+                    const dataIndex = periodIndex * getItemTypesForCategory(selectedCategory).length + index;
+                    return sum + (groupedBarChartData.datasets[0].data[dataIndex] || 0);
+                  }, 0);
+
+                  return (
+                    <View
+                      key={itemType}
+                      style={{
+                        alignItems: 'center',
+                        marginRight: 24,
+                        minWidth: 80,
+                      }}
+                    >
+                      {/* Bar */}
+                      <View style={{
+                        width: 60,
+                        height: 150,
+                        backgroundColor: '#f0f0f0',
+                        borderRadius: 8,
+                        justifyContent: 'flex-end',
+                        overflow: 'hidden',
+                      }}>
+                        <View style={{
+                          width: '100%',
+                          height: `${Math.min((itemTotal / Math.max(...groupedBarChartData.datasets[0].data)) * 100, 100)}%`,
+                          backgroundColor: itemColor,
+                          borderRadius: 8,
+                        }} />
+                      </View>
+
+                      {/* Value */}
+                      <Text style={{
+                        fontSize: 14,
+                        fontWeight: 'bold',
+                        color: '#000',
+                        marginTop: 8,
+                      }}>
+                        {selectedCategory === 'Sariya'
+                          ? `${Math.round(itemTotal)} kg`
+                          : `₹${Math.round(itemTotal)}`
+                        }
+                      </Text>
+
+                      {/* Label */}
+                      <Text style={{
+                        fontSize: 12,
+                        color: '#666',
+                        marginTop: 4,
+                        textAlign: 'center',
+                      }}>
+                        {itemType}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          )}
+
+          {/* Show message when no chart data is available */}
+          {!groupedBarChartData && (
+            <View style={styles.chartSection}>
+              <Text style={styles.chartTitle}>No Data Available</Text>
+              <Text style={styles.noDataText}>
+                No sales data found for the selected filters. Try adjusting your date range or category selection.
+              </Text>
+            </View>
+          )}
+        </View>
+
+        {/* Overlay to close dropdowns when tapping outside */}
+        {(dateRangeVisible || categoryVisible) && (
+          <TouchableOpacity
+            style={styles.overlayBackground}
+            activeOpacity={1}
+            onPress={() => {
+              setDateRangeVisible(false);
+              setCategoryVisible(false);
+            }}
+          />
+        )}
+      </SafeAreaView>
+    </ScrollView>
+  );
+};
+
+
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: '#FAFAFA',
+    paddingHorizontal: 16,
+    paddingTop: 16,
+  },
+  debugSection: {
+    backgroundColor: '#f0f0f0',
+    padding: 10,
+    marginBottom: 10,
+    borderRadius: 8,
+  },
+  debugText: {
+    fontSize: 12,
+    color: '#666',
+    marginBottom: 2,
+  },
+
+  // ADD new style for filter cards:
+  filterCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    elevation: 3,
+    borderLeftWidth: 4,
+    borderLeftColor: '#6C5CE7',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 8,
+    marginVertical: 4,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+  },
+
+  // UPDATE pickerButton style:
+  pickerButton: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: 'transparent', // Remove white background
+    paddingHorizontal: 0, // Remove padding since card provides it
+    paddingVertical: 0,
+    borderRadius: 0, // Remove border radius
+    borderWidth: 0, // Remove border
+    shadowColor: 'transparent', // Remove shadow
+    elevation: 0, // Remove elevation
+  },
+  // UPDATE summaryCard base style:
+  summaryCard: {
+    flex: 1,
+    paddingHorizontal: 20,
+    paddingVertical: 24,
+    borderRadius: 16,
+    backgroundColor: '#FFFFFF', // Consistent white background
+    borderLeftWidth: 4,
+    elevation: 3,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 8,
+    marginVertical: 4,
+  },
+
+  // UPDATE individual card colors to use border colors instead:
+  totalSalesCard: {
+    borderLeftColor: '#FF5722', // Red theme
+  },
+  totalQuantityCard: {
+    borderLeftColor: '#2196F3', // Blue theme
+  },
+  cementCard: {
+    borderLeftColor: '#FF9800', // Orange theme
+  },
+  hardwareCard: {
+    borderLeftColor: '#4CAF50', // Green theme
+  },
+  sariyaCard: {
+    borderLeftColor: '#9C27B0', // Purple theme
+  },
+  filterSection: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 24,
+    gap: 12,
+    position: 'relative',
+    zIndex: 1000,
+  },
+  pickerContainer: {
+    flex: 1,
+    position: 'relative',
+
+  },
+  pickerButton: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: '#ffffff',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#e1e5e9',
+    shadowColor: '#000',
+    shadowOffset: {
+      width: 0,
+      height: 1,
+    },
+    shadowOpacity: 0.05,
+    shadowRadius: 2,
+    elevation: 2,
+  },
+  pickerButtonActive: {
+    borderColor: '#ff4757',
+    shadowOpacity: 0.15,
+  },
+  pickerText: {
+    fontSize: 16,
+    fontWeight: '500',
+    color: '#333333',
+  },
+  pickerArrow: {
+    fontSize: 12,
+    color: '#ff4757',
+    fontWeight: 'bold',
+  },
+  summarySection: {
+    gap: 16,
+  },
+  summaryRow: {
+    flexDirection: 'row',
+    gap: 16,
+  },
+  summaryCard: {
+    flex: 1,
+    paddingHorizontal: 20,
+    paddingVertical: 24,
+    borderRadius: 16,
+    shadowColor: '#000',
+    shadowOffset: {
+      width: 0,
+      height: 2,
+    },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  totalSalesCard: {
+    backgroundColor: '#ffb3ba',
+  },
+  totalQuantityCard: {
+    backgroundColor: '#bae1ff',
+  },
+  cementCard: {
+    backgroundColor: '#fff2cc',
+  },
+  hardwareCard: {
+    backgroundColor: '#b3ffcc',
+  },
+  sariyaCard: {
+    backgroundColor: '#ffd4b3',
+  },
+  // UPDATE cardTitle:
+  cardTitle: {
+    fontSize: 16,
+    fontWeight: '500',
+    color: '#000', // Changed from #333333 to #000
+    marginBottom: 8,
+  },
+
+  // UPDATE cardValue:
+  cardValue: {
+    fontSize: 24,
+    fontWeight: 'bold',
+    color: '#000', // Changed from #1a1a1a to #000
+  },
+
+  // UPDATE chartTitle:
+  chartTitle: {
+    fontSize: 18,
+    fontWeight: 'bold',
+    color: '#000', // Changed from #333333 to #000
+    marginBottom: 16,
+    textAlign: 'center',
+  },
+
+  // UPDATE pickerText:
+  pickerText: {
+    fontSize: 16,
+    fontWeight: '500',
+    color: '#000', // Changed from #333333 to #000
+  },
+
+  // UPDATE dropdownItemText:
+  dropdownItemText: {
+    fontSize: 16,
+    color: '#000', // Changed from #333333 to #000
+  },
+
+  // UPDATE legendText:
+  legendText: {
+    fontSize: 12,
+    color: '#000', // Changed from #333333 to #000
+    fontWeight: '500',
+  },
+
+  dropdownLeft: {},
+  dropdownRight: {},
+  dropdownOverlay: {
+    position: 'absolute',
+    top: '100%',
+    left: 0,
+    right: 0,
+    backgroundColor: '#FFFFFF', // Solid white background
+    borderRadius: 12, // Consistent border radius
+    marginTop: 4,
+    maxHeight: 500,
+    overflow: 'hidden',
+    elevation: 8,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.15,
+    shadowRadius: 12,
+    zIndex: 1001,
+    borderLeftWidth: 4,
+    borderLeftColor: '#6C5CE7',
+  },
+
+  // UPDATE dropdownItem:
+  dropdownItem: {
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F3F4', // Match app's divider color
+  },
+  overlayBackground: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'transparent',
+    zIndex: 999,
+  },
+  chartSection: {
+    marginTop: 24,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    borderLeftWidth: 4,
+    borderLeftColor: '#6C5CE7',
+    padding: 20,
+    elevation: 3,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 8,
+    marginVertical: 4,
+  },
+
+  chart: {
+    marginVertical: 8,
+    borderRadius: 16,
+  },
+  legendContainer: {
+    marginTop: 16,
+    alignItems: 'center',
+  },
+  legendRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    flexWrap: 'wrap',
+    gap: 12,
+  },
+  legendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 4,
+  },
+  legendColor: {
+    width: 16,
+    height: 16,
+    borderRadius: 3,
+  },
+
+});
+
+export default SalesTab;

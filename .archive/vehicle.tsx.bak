@@ -1,0 +1,613 @@
+// vehicle.tsx
+
+import React, { useState, useCallback } from 'react';
+import {
+  View, ScrollView, StyleSheet, TouchableOpacity,
+  TextInput as RNTextInput, Alert,
+} from 'react-native';
+import { Text, Snackbar } from 'react-native-paper';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useFocusEffect } from '@react-navigation/native';
+import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+
+// ─── CONFIG ──────────────────────────────────────────────────────────────────
+const EMI = 17100;
+const DRIVER_RATE_PER_TRIP = 50;
+const MONTHS_SHORT = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+
+const EXPENSE_CATEGORIES = [
+  { key: 'fuel',   label: '⛽ Fuel' },
+  { key: 'repair', label: '🔧 Repair' },
+  { key: 'toll',   label: '🛣 Toll' },
+  { key: 'other',  label: '📦 Other' },
+] as const;
+type ExpenseCategory = typeof EXPENSE_CATEGORIES[number]['key'];
+
+// ─── HELPERS ─────────────────────────────────────────────────────────────────
+const now = () => new Date();
+
+const toKey = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+
+const monthLabel = (key: string) => {
+  const [y, m] = key.split('-');
+  return `${MONTHS_SHORT[parseInt(m) - 1]} ${y}`;
+};
+
+const monthsFrom = (startKey: string): string[] => {
+  const [sy, sm] = startKey.split('-').map(Number);
+  const cur = now();
+  const result: string[] = [];
+  let y = sy, m = sm;
+  while (y < cur.getFullYear() || (y === cur.getFullYear() && m <= cur.getMonth() + 1)) {
+    result.push(`${y}-${String(m).padStart(2, '0')}`);
+    m++; if (m > 12) { m = 1; y++; }
+  }
+  return result;
+};
+
+const fmt = (n: number) => '₹' + Math.round(n).toLocaleString('en-IN');
+
+const getDayLabel = (day: number) => {
+  const s = ['th', 'st', 'nd', 'rd'];
+  const v = day % 100;
+  return day + (s[(v - 20) % 10] || s[v] || s[0]);
+};
+
+// ─── TYPES ───────────────────────────────────────────────────────────────────
+type Trip = { id: string; day: number; tripNum: number; freight: number };
+type SimTrips = Record<string, Trip[]>;
+
+type Expense = { id: string; category: ExpenseCategory; amount: number; note: string };
+type LiveExpenses = Record<string, Expense[]>;
+
+type Bill = {
+  date: string; freight?: string;
+  ownVehicle?: boolean; status: string; timestamp: number;
+};
+
+// ─── COMPONENT ───────────────────────────────────────────────────────────────
+export default function VehicleScreen() {
+  const [isLive, setIsLive]             = useState(false);
+  const [goLiveMonth, setGoLiveMonth]   = useState('');
+  const [allBills, setAllBills]         = useState<Bill[]>([]);
+  const [simTrips, setSimTrips]         = useState<SimTrips>({});
+  const [liveExpenses, setLiveExpenses] = useState<LiveExpenses>({});
+  const [selectedMonth, setSelectedMonth] = useState(toKey(now()));
+
+  const [tripForm, setTripForm]       = useState({ freight: '' });
+  const [expenseForm, setExpenseForm] = useState<{ category: ExpenseCategory; amount: string; note: string }>({
+    category: 'fuel', amount: '', note: '',
+  });
+  const [snackbar, setSnackbar] = useState('');
+
+  useFocusEffect(useCallback(() => { loadData(); }, []));
+
+  const loadData = async () => {
+    const b = await AsyncStorage.getItem('savedBills');
+    if (b) setAllBills(JSON.parse(b));
+
+    const st = await AsyncStorage.getItem('vehicleSimTrips');
+    if (st) setSimTrips(JSON.parse(st));
+
+    const le = await AsyncStorage.getItem('vehicleLiveExpenses');
+    if (le) setLiveExpenses(JSON.parse(le));
+
+    const live = await AsyncStorage.getItem('vehicleLive');
+    const liveMonth = await AsyncStorage.getItem('vehicleGoLiveMonth');
+    if (live === 'true' && liveMonth) {
+      setIsLive(true);
+      setGoLiveMonth(liveMonth);
+      setSelectedMonth(liveMonth);
+    } else {
+      setIsLive(false);
+      setGoLiveMonth('');
+    }
+  };
+
+  // ── Go Live ──
+  const goLive = () => {
+    Alert.alert('Go Live 🚛', 'Vehicle has arrived? This will start tracking freight from your real bills from this month onwards.', [
+      { text: 'Not yet', style: 'cancel' },
+      { text: 'Yes, Go Live', onPress: async () => {
+        const mk = toKey(now());
+        await AsyncStorage.setItem('vehicleLive', 'true');
+        await AsyncStorage.setItem('vehicleGoLiveMonth', mk);
+        setIsLive(true);
+        setGoLiveMonth(mk);
+        setSelectedMonth(mk);
+        setSnackbar('Live 🚛 — tracking from ' + monthLabel(mk));
+      }},
+    ]);
+  };
+
+  // ── Back to Demo ──
+  const backToDemo = () => {
+    Alert.alert('Back to Demo?', 'Stops live tracking. Your bills data is safe. Tap Go Live again when ready.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Back to Demo', onPress: async () => {
+        await AsyncStorage.setItem('vehicleLive', 'false');
+        await AsyncStorage.removeItem('vehicleGoLiveMonth');
+        setIsLive(false);
+        setGoLiveMonth('');
+        setSelectedMonth(toKey(now()));
+        setSnackbar('Demo mode — live data cleared');
+      }},
+    ]);
+  };
+
+  // ── Add demo trip ──
+  const addTrip = async () => {
+    const day = now().getDate();
+    const freight = parseFloat(tripForm.freight);
+    if (isNaN(freight) || freight <= 0) {
+      Alert.alert('Check inputs', 'Enter a valid freight amount.');
+      return;
+    }
+    const existing = simTrips[selectedMonth] || [];
+    const dayTrips = existing.filter(t => t.day === day);
+    const newTrip: Trip = { id: Date.now().toString(), day, tripNum: dayTrips.length + 1, freight };
+    const updated = { ...simTrips, [selectedMonth]: [...existing, newTrip] };
+    setSimTrips(updated);
+    await AsyncStorage.setItem('vehicleSimTrips', JSON.stringify(updated));
+    setTripForm({ freight: '' });
+    setSnackbar(`Trip added for ${getDayLabel(day)} ✓`);
+  };
+
+  // ── Delete demo trip ──
+  const deleteTrip = async (id: string) => {
+    const existing = simTrips[selectedMonth] || [];
+    const filtered = existing.filter(t => t.id !== id);
+    const renumbered = filtered.map(t => ({
+      ...t,
+      tripNum: filtered.filter(x => x.day === t.day && x.id <= t.id).length,
+    }));
+    const updated = { ...simTrips, [selectedMonth]: renumbered };
+    setSimTrips(updated);
+    await AsyncStorage.setItem('vehicleSimTrips', JSON.stringify(updated));
+  };
+
+  // ── Add live expense — always saved to selectedMonth ──
+  const addExpense = async () => {
+    const amount = parseFloat(expenseForm.amount);
+    if (isNaN(amount) || amount <= 0) {
+      Alert.alert('Check inputs', 'Enter a valid amount.');
+      return;
+    }
+    const expense: Expense = {
+      id: Date.now().toString(),
+      category: expenseForm.category,
+      amount,
+      note: expenseForm.note.trim(),
+    };
+    const existing = liveExpenses[selectedMonth] || [];
+    const updated = { ...liveExpenses, [selectedMonth]: [...existing, expense] };
+    setLiveExpenses(updated);
+    await AsyncStorage.setItem('vehicleLiveExpenses', JSON.stringify(updated));
+    setExpenseForm({ category: 'fuel', amount: '', note: '' });
+    setSnackbar('Expense added ✓');
+  };
+
+  // ── Delete live expense ──
+  const deleteExpense = async (id: string) => {
+    const existing = liveExpenses[selectedMonth] || [];
+    const updated = { ...liveExpenses, [selectedMonth]: existing.filter(e => e.id !== id) };
+    setLiveExpenses(updated);
+    await AsyncStorage.setItem('vehicleLiveExpenses', JSON.stringify(updated));
+  };
+
+  // ── Visible months ──
+  const visibleMonths = isLive && goLiveMonth
+    ? monthsFrom(goLiveMonth)
+    : [toKey(now()), ...Object.keys(simTrips)
+        .filter(k => k !== toKey(now()) && (simTrips[k]?.length ?? 0) > 0)
+        .sort()
+      ].filter((v, i, a) => a.indexOf(v) === i).sort();
+
+  const getLiveBills    = (mk: string) =>
+    allBills.filter(b => b.date?.slice(0, 7) === mk && b.status !== 'archived' && b.ownVehicle !== false);
+  const getLiveExpenses = (mk: string) => liveExpenses[mk] || [];
+
+  // ── Stats ──
+  const getDemoStats = (freight: number) => {
+    const surplus = freight - EMI;
+    const pct = Math.min(Math.max((freight / EMI) * 100, 0), 100);
+    return { freight, surplus, pct, emiCovered: freight >= EMI };
+  };
+
+  const getLiveStats = (freight: number, deliveries: number, expenses: Expense[]) => {
+    const driverCost    = deliveries * DRIVER_RATE_PER_TRIP;
+    const expenseTotal  = expenses.reduce((s, e) => s + e.amount, 0);
+    const net           = freight - driverCost - expenseTotal;
+    const surplus       = net - EMI;
+    const pct           = Math.min(Math.max((net / EMI) * 100, 0), 100);
+    return { freight, deliveries, driverCost, expenseTotal, net, surplus, pct, emiCovered: net >= EMI };
+  };
+
+  const getMonthSummary = (mk: string) => {
+    if (isLive) {
+      const bills    = getLiveBills(mk);
+      const freight  = bills.reduce((s, b) => s + parseFloat(b.freight || '0'), 0);
+      const expenses = getLiveExpenses(mk);
+      const st       = getLiveStats(freight, bills.length, expenses);
+      return { deliveries: bills.length, freight, surplus: st.surplus, pct: st.pct, emiCovered: st.emiCovered };
+    } else {
+      const trips   = simTrips[mk] || [];
+      const freight = trips.reduce((s, t) => s + t.freight, 0);
+      const st      = getDemoStats(freight);
+      return { deliveries: trips.length, freight, surplus: st.surplus, pct: st.pct, emiCovered: st.emiCovered };
+    }
+  };
+
+  // ── Selected month values ──
+  const selTrips      = simTrips[selectedMonth] || [];
+  const selDays       = [...new Set(selTrips.map(t => t.day))].sort((a, b) => a - b);
+  const selLiveBills  = isLive ? getLiveBills(selectedMonth) : [];
+  const selExpenses   = isLive ? getLiveExpenses(selectedMonth) : [];
+  const selFreight    = isLive
+    ? selLiveBills.reduce((s, b) => s + parseFloat(b.freight || '0'), 0)
+    : selTrips.reduce((s, t) => s + t.freight, 0);
+  const selDeliveries = isLive ? selLiveBills.length : selTrips.length;
+
+  return (
+    <View style={s.root}>
+      <ScrollView contentContainerStyle={s.scroll} showsVerticalScrollIndicator={false}>
+
+        {/* ── MODE BANNER ── */}
+        {!isLive ? (
+          <View style={s.simBanner}>
+            <Icon name="test-tube" size={17} color="#6c5ce7" />
+            <View style={{ marginLeft: 10, flex: 1 }}>
+              <Text style={s.simTitle}>Demo Mode</Text>
+              <Text style={s.simSub}>Log trips to see if freight covers EMI</Text>
+            </View>
+            <TouchableOpacity onPress={goLive} style={s.goLiveBtn}>
+              <Icon name="truck-check" size={13} color="#fff" />
+              <Text style={s.goLiveTxt}>  Go Live</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <View style={s.liveBadge}>
+            <Icon name="circle" size={8} color="#00b894" />
+            <Text style={[s.liveTxt, { flex: 1 }]}>
+              {'  '}Live from {monthLabel(goLiveMonth)} — reading freight from bills
+            </Text>
+            <TouchableOpacity onPress={backToDemo}>
+              <Text style={s.backBtn}>Back to demo</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* ── MONTH TABS ── */}
+        <Text style={s.sectionLbl}>Month</Text>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 14 }}>
+          {visibleMonths.map(mk => {
+            const sm = getMonthSummary(mk);
+            const hasData = isLive ? sm.deliveries > 0 : (simTrips[mk]?.length ?? 0) > 0;
+            const isActive = mk === selectedMonth;
+            return (
+              <TouchableOpacity key={mk} onPress={() => setSelectedMonth(mk)}
+                style={[s.chip, isActive && s.chipActive, hasData && !isActive && s.chipHasData]}>
+                <Text style={[s.chipMonth, isActive && s.chipWhite]}>{monthLabel(mk).split(' ')[0]}</Text>
+                <Text style={[s.chipYear,  isActive && s.chipWhite]}>{monthLabel(mk).split(' ')[1]}</Text>
+                {hasData && <View style={[s.dot, { backgroundColor: sm.emiCovered ? '#00b894' : '#d63031' }]} />}
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+
+        {/* ── MONTH HEADER ── */}
+        <View style={s.monthHdr}>
+          <View>
+            <Text style={s.monthTitle}>{monthLabel(selectedMonth)}</Text>
+            {selDeliveries > 0 && (
+              <Text style={s.monthSub}>{selDeliveries} trips · {fmt(selFreight)} total freight</Text>
+            )}
+          </View>
+        </View>
+
+        {/* ── DEMO: TRIP LOG ── */}
+        {!isLive && (
+          <>
+            {/* Add trip row */}
+            <View style={s.addRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={s.addInputLbl}>Freight (₹) — Today {getDayLabel(now().getDate())}</Text>
+                <RNTextInput
+                  style={s.addInput}
+                  value={tripForm.freight}
+                  onChangeText={t => setTripForm(f => ({ ...f, freight: t }))}
+                  keyboardType="decimal-pad"
+                  placeholder="e.g. 350"
+                  placeholderTextColor="#bbb"
+                />
+              </View>
+              <TouchableOpacity onPress={addTrip} style={[s.addBtn, { alignSelf: 'flex-end' }]}>
+                <Icon name="plus" size={20} color="#fff" />
+              </TouchableOpacity>
+            </View>
+
+            {selDays.length === 0 ? (
+              <View style={s.emptyBox}>
+                <Icon name="truck-outline" size={36} color="#ddd" />
+                <Text style={s.emptyTxt}>No trips yet for {monthLabel(selectedMonth)}</Text>
+                <Text style={s.emptyHint}>Enter the freight collected per trip above. Day is set to today automatically.</Text>
+              </View>
+            ) : (
+              <>
+                {selDays.map(day => {
+                  const dayTrips = selTrips.filter(t => t.day === day).sort((a, b) => a.tripNum - b.tripNum);
+                  const dayTotal = dayTrips.reduce((s, t) => s + t.freight, 0);
+                  return (
+                    <View key={day} style={s.dayGroup}>
+                      <View style={s.dayHdr}>
+                        <Text style={s.dayLabel}>{getDayLabel(day)} {MONTHS_SHORT[parseInt(selectedMonth.split('-')[1]) - 1]}</Text>
+                        <Text style={s.dayTotal}>{fmt(dayTotal)}</Text>
+                      </View>
+                      {dayTrips.map(trip => (
+                        <View key={trip.id} style={s.tripRow}>
+                          <View style={s.tripBadge}>
+                            <Text style={s.tripBadgeTxt}>T{trip.tripNum}</Text>
+                          </View>
+                          <Text style={s.tripFreight}>{fmt(trip.freight)}</Text>
+                          <TouchableOpacity
+                            onPress={() => Alert.alert('Delete?', 'Remove this trip?', [
+                              { text: 'Cancel' },
+                              { text: 'Delete', style: 'destructive', onPress: () => deleteTrip(trip.id) },
+                            ])}
+                            style={{ padding: 4 }}
+                          >
+                            <Icon name="close" size={14} color="#ccc" />
+                          </TouchableOpacity>
+                        </View>
+                      ))}
+                    </View>
+                  );
+                })}
+
+                {/* Demo P&L */}
+                {(() => {
+                  const st = getDemoStats(selFreight);
+                  return (
+                    <View style={s.summaryCard}>
+                      <BRow label="Total freight collected" value={fmt(st.freight)} />
+                      <BRow label="EMI to cover" value={fmt(EMI)} />
+                      <View style={s.divider} />
+                      <BRow
+                        label={st.surplus >= 0 ? 'Surplus above EMI 🎉' : 'Short of EMI ⚠️'}
+                        value={(st.surplus >= 0 ? '+' : '') + fmt(st.surplus)}
+                        color={st.surplus >= 0 ? '#00b894' : '#d63031'} bold
+                      />
+                      <View style={[s.pctBar, { marginTop: 10 }]}>
+                        <View style={[s.pctFill, { width: `${st.pct}%` as any, backgroundColor: st.emiCovered ? '#00b894' : '#e30981' }]} />
+                      </View>
+                      <Text style={s.pctLbl}>{Math.round(st.pct)}% of EMI covered by freight</Text>
+                    </View>
+                  );
+                })()}
+              </>
+            )}
+          </>
+        )}
+
+        {/* ── LIVE: inline expense form + bills summary ── */}
+        {isLive && (
+          <>
+            {/* Inline expense entry */}
+            <Text style={s.sectionLbl}>Log Expense</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+              {EXPENSE_CATEGORIES.map(cat => (
+                <TouchableOpacity
+                  key={cat.key}
+                  onPress={() => setExpenseForm(f => ({ ...f, category: cat.key }))}
+                  style={[s.catChip, expenseForm.category === cat.key && s.catChipActive]}
+                >
+                  <Text style={[s.catChipTxt, expenseForm.category === cat.key && s.catChipTxtActive]}>
+                    {cat.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <View style={s.addRow}>
+              <RNTextInput
+                style={[s.addInput, { flex: 2 }]}
+                value={expenseForm.amount}
+                keyboardType="decimal-pad"
+                onChangeText={t => setExpenseForm(f => ({ ...f, amount: t }))}
+                placeholder="Amount ₹"
+                placeholderTextColor="#bbb"
+              />
+              <RNTextInput
+                style={[s.addInput, { flex: 3 }]}
+                value={expenseForm.note}
+                onChangeText={t => setExpenseForm(f => ({ ...f, note: t }))}
+                placeholder="Note (optional)"
+                placeholderTextColor="#bbb"
+              />
+              <TouchableOpacity onPress={addExpense} style={s.addBtn}>
+                <Icon name="plus" size={20} color="#fff" />
+              </TouchableOpacity>
+            </View>
+
+            {/* Bills + P&L */}
+            {selLiveBills.length === 0 && selExpenses.length === 0 ? (
+              <View style={s.emptyBox}>
+                <Icon name="truck-outline" size={36} color="#ddd" />
+                <Text style={s.emptyTxt}>No deliveries yet for {monthLabel(selectedMonth)}</Text>
+                <Text style={s.emptyHint}>Bills saved from Home with "Our Vehicle" on will appear here.</Text>
+              </View>
+            ) : (
+              <>
+                {(() => {
+                  const st = getLiveStats(selFreight, selDeliveries, selExpenses);
+                  return (
+                    <View style={s.summaryCard}>
+                      <BRow label="Freight from bills" value={fmt(st.freight)} />
+                      <BRow label={`Driver pay (${st.deliveries} trips × ₹${DRIVER_RATE_PER_TRIP})`} value={`−${fmt(st.driverCost)}`} red />
+                      {st.expenseTotal > 0 && (
+                        <BRow label="Other expenses" value={`−${fmt(st.expenseTotal)}`} red />
+                      )}
+                      <View style={s.divider} />
+                      <BRow label="Net earning" value={fmt(st.net)} color={st.net >= 0 ? '#00b894' : '#d63031'} bold />
+                      <BRow label="EMI to pay" value={fmt(EMI)} />
+                      <View style={s.divider} />
+                      <BRow
+                        label={st.surplus >= 0 ? 'Surplus 🎉' : 'Deficit ⚠️'}
+                        value={(st.surplus >= 0 ? '+' : '') + fmt(st.surplus)}
+                        color={st.surplus >= 0 ? '#00b894' : '#d63031'} bold
+                      />
+                      <View style={[s.pctBar, { marginTop: 10 }]}>
+                        <View style={[s.pctFill, { width: `${st.pct}%` as any, backgroundColor: st.emiCovered ? '#00b894' : '#e30981' }]} />
+                      </View>
+                      <Text style={s.pctLbl}>{Math.round(st.pct)}% of EMI covered</Text>
+                    </View>
+                  );
+                })()}
+
+                {/* Expense list */}
+                {selExpenses.length > 0 && (
+                  <>
+                    <Text style={[s.sectionLbl, { marginTop: 4 }]}>Expenses this month</Text>
+                    {selExpenses.map(exp => {
+                      const cat = EXPENSE_CATEGORIES.find(c => c.key === exp.category);
+                      return (
+                        <View key={exp.id} style={s.tripRow}>
+                          <Text style={{ fontSize: 18, marginRight: 10 }}>{cat?.label.split(' ')[0]}</Text>
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ fontSize: 13, fontWeight: '600', color: '#1a1a2e' }}>
+                              {cat?.label.split(' ').slice(1).join(' ')} · {fmt(exp.amount)}
+                            </Text>
+                            {exp.note ? <Text style={{ fontSize: 11, color: '#888', marginTop: 1 }}>{exp.note}</Text> : null}
+                          </View>
+                          <TouchableOpacity
+                            onPress={() => Alert.alert('Delete expense?', `${cat?.label} — ${fmt(exp.amount)}`, [
+                              { text: 'Cancel' },
+                              { text: 'Delete', style: 'destructive', onPress: () => deleteExpense(exp.id) },
+                            ])}
+                            style={{ padding: 4 }}
+                          >
+                            <Icon name="close" size={14} color="#ccc" />
+                          </TouchableOpacity>
+                        </View>
+                      );
+                    })}
+                  </>
+                )}
+              </>
+            )}
+          </>
+        )}
+
+        {/* ── MONTH OVERVIEW ── */}
+        {visibleMonths.some(mk => {
+          const sm = getMonthSummary(mk);
+          return isLive ? sm.deliveries > 0 : (simTrips[mk]?.length ?? 0) > 0;
+        }) && (
+          <>
+            <Text style={[s.sectionLbl, { marginTop: 20 }]}>Overview</Text>
+            {visibleMonths.map(mk => {
+              const sm = getMonthSummary(mk);
+              const hasData = isLive ? sm.deliveries > 0 : (simTrips[mk]?.length ?? 0) > 0;
+              if (!hasData) return null;
+              return (
+                <TouchableOpacity key={mk} onPress={() => setSelectedMonth(mk)}>
+                  <View style={[s.ovRow, { borderLeftColor: sm.emiCovered ? '#00b894' : '#d63031' }]}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={s.ovMonth}>{monthLabel(mk)}</Text>
+                      <Text style={s.ovSub}>{sm.deliveries} trips · {fmt(sm.freight)} freight</Text>
+                    </View>
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <Text style={[s.ovSurplus, { color: sm.surplus >= 0 ? '#00b894' : '#d63031' }]}>
+                        {sm.surplus >= 0 ? '▲ ' : '▼ '}{fmt(Math.abs(sm.surplus))}
+                      </Text>
+                      <Text style={s.ovPct}>{Math.round(sm.pct)}% covered</Text>
+                    </View>
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </>
+        )}
+
+        <View style={{ height: 40 }} />
+      </ScrollView>
+
+      <Snackbar visible={!!snackbar} onDismiss={() => setSnackbar('')} duration={2500}>{snackbar}</Snackbar>
+    </View>
+  );
+}
+
+// ─── SUB-COMPONENTS ──────────────────────────────────────────────────────────
+const BRow = ({ label, value, red = false, bold = false, color }: {
+  label: string; value: string; red?: boolean; bold?: boolean; color?: string;
+}) => (
+  <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 5 }}>
+    <Text style={{ fontSize: 12, color: '#888', flex: 1 }}>{label}</Text>
+    <Text style={{ fontSize: 13, color: color || (red ? '#d63031' : '#2d3436'), fontWeight: bold ? '700' : '500' }}>{value}</Text>
+  </View>
+);
+
+// ─── STYLES ──────────────────────────────────────────────────────────────────
+const s = StyleSheet.create({
+  root:   { flex: 1, backgroundColor: '#f5f5f7' },
+  scroll: { padding: 16 },
+
+  simBanner: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#f0eeff', borderRadius: 12, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: '#d4caff' },
+  simTitle:  { fontSize: 13, fontWeight: '700', color: '#6c5ce7' },
+  simSub:    { fontSize: 10, color: '#888', marginTop: 1 },
+  goLiveBtn: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#6c5ce7', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 7, marginLeft: 8 },
+  goLiveTxt: { color: '#fff', fontSize: 12, fontWeight: '700' },
+
+  liveBadge: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#f0fdf8', borderRadius: 8, padding: 8, marginBottom: 12, borderWidth: 1, borderColor: '#b2f0e0' },
+  liveTxt:   { fontSize: 12, color: '#00b894', fontWeight: '600' },
+  backBtn:   { fontSize: 11, color: '#00b894', textDecorationLine: 'underline' },
+
+  sectionLbl: { fontSize: 11, fontWeight: '600', color: '#888', marginBottom: 8, textTransform: 'uppercase', letterSpacing: 0.5 },
+
+  chip:        { alignItems: 'center', backgroundColor: '#fff', borderRadius: 10, paddingHorizontal: 13, paddingVertical: 9, marginRight: 7, borderWidth: 1, borderColor: '#eee', position: 'relative' },
+  chipActive:  { backgroundColor: '#e30981', borderColor: '#e30981' },
+  chipHasData: { borderColor: '#e30981', borderWidth: 1.5 },
+  chipMonth:   { fontSize: 12, fontWeight: '600', color: '#333' },
+  chipYear:    { fontSize: 9, color: '#888' },
+  chipWhite:   { color: '#fff' },
+  dot:         { position: 'absolute', top: 4, right: 4, width: 6, height: 6, borderRadius: 3 },
+
+  monthHdr:   { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+  monthTitle: { fontSize: 17, fontWeight: '700', color: '#1a1a2e' },
+  monthSub:   { fontSize: 11, color: '#888', marginTop: 2 },
+
+  addRow:      { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 14 },
+  addInputLbl: { fontSize: 10, color: '#888', marginBottom: 3 },
+  addInput:    { backgroundColor: '#fff', borderRadius: 8, borderWidth: 0.5, borderColor: '#ddd', padding: 10, fontSize: 14, color: '#1a1a2e' },
+  addBtn:      { backgroundColor: '#6c5ce7', borderRadius: 8, padding: 11, justifyContent: 'center', alignItems: 'center' },
+
+  dayGroup: { marginBottom: 10 },
+  dayHdr:   { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
+  dayLabel: { fontSize: 11, fontWeight: '600', color: '#888', textTransform: 'uppercase', letterSpacing: 0.3 },
+  dayTotal: { fontSize: 12, fontWeight: '700', color: '#1a1a2e' },
+  tripRow:      { flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', borderRadius: 8, padding: 10, marginBottom: 4, borderWidth: 0.5, borderColor: '#eee' },
+  tripBadge:    { backgroundColor: '#6c5ce7', borderRadius: 5, paddingHorizontal: 7, paddingVertical: 3, marginRight: 10 },
+  tripBadgeTxt: { color: '#fff', fontSize: 10, fontWeight: '700' },
+  tripFreight:  { flex: 1, fontSize: 14, fontWeight: '600', color: '#1a1a2e' },
+
+  emptyBox:  { alignItems: 'center', padding: 32, backgroundColor: '#fff', borderRadius: 14, marginBottom: 12, borderWidth: 0.5, borderColor: '#eee' },
+  emptyTxt:  { color: '#aaa', marginTop: 10, fontSize: 13, textAlign: 'center' },
+  emptyHint: { color: '#bbb', marginTop: 5, fontSize: 11, textAlign: 'center', lineHeight: 16 },
+
+  summaryCard: { backgroundColor: '#fff', borderRadius: 14, padding: 16, marginBottom: 12, borderWidth: 0.5, borderColor: '#eee', elevation: 1 },
+  divider:     { height: 0.5, backgroundColor: '#eee', marginVertical: 6 },
+  pctBar:      { height: 6, backgroundColor: '#f0f0f0', borderRadius: 3, overflow: 'hidden' },
+  pctFill:     { height: 6, borderRadius: 3 },
+  pctLbl:      { fontSize: 10, color: '#888', marginTop: 4, textAlign: 'right' },
+
+  ovRow:     { backgroundColor: '#fff', borderRadius: 10, padding: 12, marginBottom: 7, flexDirection: 'row', alignItems: 'center', borderLeftWidth: 4, borderWidth: 0.5, borderColor: '#eee' },
+  ovMonth:   { fontSize: 13, fontWeight: '600', color: '#2d3436' },
+  ovSub:     { fontSize: 10, color: '#888', marginTop: 2 },
+  ovSurplus: { fontSize: 13, fontWeight: '700' },
+  ovPct:     { fontSize: 10, color: '#888', marginTop: 2 },
+
+  catChip:        { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 20, borderWidth: 1, borderColor: '#eee', backgroundColor: '#fafafa' },
+  catChipActive:  { backgroundColor: '#e30981', borderColor: '#e30981' },
+  catChipTxt:     { fontSize: 12, color: '#555', fontWeight: '500' },
+  catChipTxtActive: { color: '#fff', fontWeight: '700' },
+});

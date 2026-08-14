@@ -1,0 +1,45 @@
+// claude.ts — AI helper for generating payment follow-up messages.
+//
+// ⚠️ SECURITY NOTE
+// This file previously contained a hardcoded OpenAI API key. Any key shipped
+// inside a mobile app can be extracted from the APK by anyone who installs it,
+// and then used to spend money on your account. That key has been removed and
+// MUST be revoked at https://platform.openai.com/api-keys if it hasn't been already.
+//
+// The correct fix is to put a small backend between the app and OpenAI, so the
+// key never leaves your server. Until that exists, this feature is disabled and
+// returns a usable fallback message instead of calling the API.
+
+/** Set once a backend proxy exists, e.g. 'https://api.yourdomain.com/followup'. */
+const FOLLOWUP_ENDPOINT: string | null = null;
+
+export function isAiAvailable(): boolean {
+  return FOLLOWUP_ENDPOINT !== null;
+}
+
+export async function askClaude(prompt: string): Promise<string> {
+  if (!FOLLOWUP_ENDPOINT) {
+    return (
+      'AI messages are turned off until a secure backend is set up.\n\n' +
+      'You can still write and send the reminder yourself.'
+    );
+  }
+
+  try {
+    const response = await fetch(FOLLOWUP_ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt }),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Request failed with status ${response.status}`);
+    }
+
+    const data = await response.json();
+    return data?.message ?? 'Could not generate a message. Please try again.';
+  } catch (error) {
+    console.warn('[ai] follow-up generation failed:', error);
+    return 'Could not generate a message. Please check your connection and try again.';
+  }
+}

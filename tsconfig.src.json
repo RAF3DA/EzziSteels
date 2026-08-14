@@ -1,0 +1,11 @@
+// Type-checks only the rewritten code under src/.
+//
+// The root tsconfig covers the whole repo, including the legacy screens
+// (home.tsx, history.tsx, …) which are effectively untyped and produce hundreds
+// of errors. Checking them today would drown the signal from new code, so `npm
+// run typecheck` uses this narrower project. Files move into src/ as they are
+// rebuilt, and this converges on the root config.
+{
+  "extends": "./tsconfig.json",
+  "include": ["src/**/*"]
+}

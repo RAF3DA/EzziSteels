@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    What the WINDOW shows before React Native has drawn anything.
+
+    There are three stages to starting this app, and only the middle one is ours
+    to lose:
+
+      1. The platform splash (Android 12+) — the launcher icon on
+         windowSplashScreenBackground. Ends the moment the activity draws.
+      2. THIS. The window's own background, from the activity drawing to React
+         painting its first frame. On a debug build that is 2-3 seconds while the
+         bundle comes down from Metro; on release it is a few hundred ms.
+      3. LaunchScreen.tsx — the rods and the sack.
+
+    Stage 2 used to be a bare colour, which the shop reported as "blank screen
+    between the logo and the launch for like 2-3s". So it repeats the logo, at
+    the size and position the platform splash just drew it: the icon simply stays
+    put across the handover, and nothing blinks.
+
+    ⚠️ It must draw @mipmap/ic_launcher — the ADAPTIVE icon, the same resource the
+    platform splash uses — and not the foreground PNG inside a <bitmap>. Two
+    things go wrong otherwise, and both were visible on the emulator:
+
+      · <bitmap android:gravity="center"> centres the image at its INTRINSIC size
+        instead of filling the item's box, so the logo arrived at ~70dp against
+        the platform's ~192dp.
+      · The foreground PNG is full-bleed square artwork. The adaptive icon masks
+        it to a circle; drawn raw it is a square with a baked-in shadow.
+
+    So the logo shrank to a third of its size and changed shape at the handover.
+    Referencing the adaptive icon applies the system mask, which is what makes
+    stage 1 and stage 2 the same picture.
+
+    192dp is measured off the platform splash on this device (a 384px circle at
+    320dpi), not taken from the docs — Android sizes the splash icon differently
+    depending on whether an icon background colour is set.
+
+    ⚠️ This is a DRAWABLE, not a colour, so it must not be used as a window
+    background for anything but the launch — every pixel of it is repainted by
+    React the moment the app is up.
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <item android:drawable="@color/splash_background" />
+
+    <item
+        android:drawable="@mipmap/ic_launcher"
+        android:width="192dp"
+        android:height="192dp"
+        android:gravity="center" />
+
+</layer-list>

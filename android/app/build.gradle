@@ -1,76 +1,43 @@
 apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "com.facebook.react"
+apply from: "../../node_modules/react-native-vector-icons/fonts.gradle"
 
-/**
- * This is the configuration block to customize your React Native Android app.
- * By default you don't need to apply any configuration, just uncomment the lines you need.
- */
 react {
-    /* Folders */
-    //   The root of your project, i.e. where "package.json" lives. Default is '../..'
-    // root = file("../../")
-    //   The folder where the react-native NPM package is. Default is ../../node_modules/react-native
-    // reactNativeDir = file("../../node_modules/react-native")
-    //   The folder where the react-native Codegen package is. Default is ../../node_modules/@react-native/codegen
-    // codegenDir = file("../../node_modules/@react-native/codegen")
-    //   The cli.js file which is the React Native CLI entrypoint. Default is ../../node_modules/react-native/cli.js
-    // cliFile = file("../../node_modules/react-native/cli.js")
-
-    /* Variants */
-    //   The list of variants to that are debuggable. For those we're going to
-    //   skip the bundling of the JS bundle and the assets. By default is just 'debug'.
-    //   If you add flavors like lite, prod, etc. you'll have to list your debuggableVariants.
-    // debuggableVariants = ["liteDebug", "prodDebug"]
-
-    /* Bundling */
-    //   A list containing the node command and its flags. Default is just 'node'.
-    // nodeExecutableAndArgs = ["node"]
-    //
-    //   The command to run when bundling. By default is 'bundle'
-    // bundleCommand = "ram-bundle"
-    //
-    //   The path to the CLI configuration file. Default is empty.
-    // bundleConfig = file(../rn-cli.config.js)
-    //
-    //   The name of the generated asset file containing your JS bundle
-    // bundleAssetName = "MyApplication.android.bundle"
-    //
-    //   The entry file for bundle generation. Default is 'index.android.js' or 'index.js'
-    // entryFile = file("../js/MyApplication.android.js")
-    //
-    //   A list of extra flags to pass to the 'bundle' commands.
-    //   See https://github.com/react-native-community/cli/blob/main/docs/commands.md#bundle
-    // extraPackagerArgs = []
-
-    /* Hermes Commands */
-    //   The hermes compiler command to run. By default it is 'hermesc'
-    // hermesCommand = "$rootDir/my-custom-hermesc/bin/hermesc"
-    //
-    //   The list of flags to pass to the Hermes compiler. By default is "-O", "-output-source-map"
-    // hermesFlags = ["-O", "-output-source-map"]
-
-    /* Autolinking */
     autolinkLibrariesWithApp()
 }
 
-/**
- * Set this to true to Run Proguard on Release builds to minify the Java bytecode.
- */
 def enableProguardInReleaseBuilds = false
 
-/**
- * The preferred build flavor of JavaScriptCore (JSC)
- *
- * For example, to use the international variant, you can use:
- * `def jscFlavor = io.github.react-native-community:jsc-android-intl:2026004.+`
- *
- * The international variant includes ICU i18n library and necessary data
- * allowing to use e.g. `Date.toLocaleString` and `String.localeCompare` that
- * give correct results when using with locales other than en-US. Note that
- * this variant is about 6MiB larger per architecture than default.
- */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
+
+// ── Which ABIs get native code ───────────────────────────────────────────────
+//
+// ⚠️ AGP takes the UNION of `ndk.abiFilters` from defaultConfig and from the
+// build type — a build type can ADD an ABI but can never subtract one the
+// defaultConfig asked for. That is why defaultConfig declares none: every ABI
+// decision is made per build type below, where it can actually be honoured.
+// (An earlier arrangement put "arm64-v8a", "x86_64" in defaultConfig and the ARM
+// pair in `release`, which quietly built arm64 no matter what was passed on the
+// command line.)
+//
+// `-PreactNativeArchitectures` does NOT govern this. It reaches React Native's
+// own Gradle plugin and the third-party libraries, not the app module.
+//
+//   ./gradlew.bat assembleRelease                 → arm64-v8a + armeabi-v7a
+//   ./gradlew.bat assembleRelease -PemulatorAbi=1 → x86_64 only
+//
+// Use the flag for anything being installed on the Android emulator: without it
+// Gradle spends roughly fifteen minutes per ARM ABI compiling native code the
+// emulator can never run.
+def emulatorOnly = project.hasProperty("emulatorAbi")
+// Real Android tablets are ARM. x86_64 is left out of a shop build because
+// carrying it roughly doubles the APK, and WhatsApp — how this app is delivered
+// — refuses documents over 100 MB. armeabi-v7a is kept so an older 32-bit
+// tablet still installs.
+def releaseAbis = emulatorOnly ? ["x86_64"] : ["arm64-v8a", "armeabi-v7a"]
+// Debug additionally carries x86_64, because that is what the emulator runs.
+def debugAbis = emulatorOnly ? ["x86_64"] : ["arm64-v8a", "armeabi-v7a", "x86_64"]
 
 android {
     ndkVersion rootProject.ext.ndkVersion
@@ -82,8 +49,17 @@ android {
         applicationId "com.billing"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        // Bump versionCode on EVERY build the shop installs. Android treats a
+        // higher code as an upgrade (data preserved); the same code sideloads but
+        // makes "is this actually the new one?" impossible to answer on the device.
+        // ⚠️ Keep in step with APP_VERSION in src/core/config/version.ts, which is
+        // what Settings → About shows. Gradle cannot feed a value into the JS
+        // bundle without a native module, so the two are changed together.
+        versionCode 4
+        versionName "2.2"
+        // No `ndk { abiFilters }` here on purpose — see the note above the
+        // android block. Anything declared here cannot be taken back out by a
+        // build type.
     }
     signingConfigs {
         debug {
@@ -96,10 +72,17 @@ android {
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
+            ndk {
+                abiFilters(*debugAbis)
+            }
         }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
+            ndk {
+                abiFilters(*releaseAbis)
+            }
+            // Signed with the SAME key as every previous build. Do not change this
+            // without reading the signing note in CLAUDE.md — a new key makes the
+            // shop's existing install refuse the update.
             signingConfig signingConfigs.debug
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"
@@ -108,7 +91,6 @@ android {
 }
 
 dependencies {
-    // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
 
     if (hermesEnabled.toBoolean()) {
@@ -117,3 +99,12 @@ dependencies {
         implementation jscFlavor
     }
 }
+
+allprojects {
+    repositories {
+        mavenCentral()
+        google()
+        maven { url "https://jitpack.io" } // ✅ add this line
+    }
+}
+

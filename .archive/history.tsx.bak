@@ -1,0 +1,1505 @@
+// history.tsx
+
+import React, { useEffect, useState,useRef} from 'react';
+import { View, FlatList, Alert, Pressable, StyleSheet, Animated,ScrollView } from 'react-native';
+import { Card, Text, IconButton } from 'react-native-paper';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useFocusEffect } from '@react-navigation/native';
+import { useCallback } from 'react';
+import { TextInput } from 'react-native-paper'; // at top
+import { Portal, Dialog, Button } from 'react-native-paper'; // add this at top
+import { Swipeable } from 'react-native-gesture-handler';
+import { useNavigation } from '@react-navigation/native';
+import { Snackbar } from 'react-native-paper';
+import RNFS from 'react-native-fs'; // if not already installed: npm install react-native-fs
+import { Vibration } from 'react-native';
+import { useMemo } from 'react';
+import { ledgerKey } from './src/core/storage/ledgerKey';
+
+
+const migrateToStatusSystem = async () => {
+  try {
+    // Get both active and archived bills
+    const savedBills = JSON.parse(await AsyncStorage.getItem('savedBills') || '[]');
+    const archivedBills = JSON.parse(await AsyncStorage.getItem('archivedBills') || '[]');
+
+    // Add status to all bills
+    const activeBillsWithStatus = savedBills.map(bill => ({
+      ...bill,
+      status: bill.status || 'active'  // Default to active
+    }));
+
+    const archivedBillsWithStatus = archivedBills.map(bill => ({
+      ...bill,
+      status: 'archived'  // Mark as archived
+    }));
+
+    // Merge into single source of truth
+    const allBills = [...activeBillsWithStatus, ...archivedBillsWithStatus];
+
+    // Save merged data
+    await AsyncStorage.setItem('savedBills', JSON.stringify(allBills));
+
+    // Clear old archived bills storage
+    await AsyncStorage.removeItem('archivedBills');
+
+    console.log('Migration complete:', {
+      total: allBills.length,
+      active: activeBillsWithStatus.length,
+      archived: archivedBillsWithStatus.length
+    });
+
+    return true;
+  } catch (error) {
+    console.error('Migration error:', error);
+    return false;
+  }
+};
+const jaroWinkler = (s1, s2) => {
+  const jaro = jaroSimilarity(s1, s2);
+  if (jaro < 0.7) return jaro;
+
+  // Boost for common prefix (up to 4 chars)
+  let prefix = 0;
+  for (let i = 0; i < Math.min(4, s1.length, s2.length); i++) {
+    if (s1[i] === s2[i]) prefix++;
+    else break;
+  }
+
+  return jaro + (0.1 * prefix * (1 - jaro));
+};
+
+const jaroSimilarity = (s1, s2) => {
+  if (s1 === s2) return 1;
+  if (s1.length === 0 || s2.length === 0) return 0;
+
+  const matchWindow = Math.floor(Math.max(s1.length, s2.length) / 2) - 1;
+  const s1Matches = new Array(s1.length).fill(false);
+  const s2Matches = new Array(s2.length).fill(false);
+
+  let matches = 0;
+
+  // Find matches
+  for (let i = 0; i < s1.length; i++) {
+    const start = Math.max(0, i - matchWindow);
+    const end = Math.min(i + matchWindow + 1, s2.length);
+
+    for (let j = start; j < end; j++) {
+      if (s2Matches[j] || s1[i] !== s2[j]) continue;
+      s1Matches[i] = true;
+      s2Matches[j] = true;
+      matches++;
+      break;
+    }
+  }
+
+  if (matches === 0) return 0;
+
+  // Count transpositions
+  let transpositions = 0;
+  let k = 0;
+  for (let i = 0; i < s1.length; i++) {
+    if (!s1Matches[i]) continue;
+    while (!s2Matches[k]) k++;
+    if (s1[i] !== s2[k]) transpositions++;
+    k++;
+  }
+
+  return (matches / s1.length + matches / s2.length + (matches - transpositions / 2) / matches) / 3;
+};
+
+
+const calculateSimilarity = (str1, str2) => {
+  const s1 = str1.toLowerCase().trim();
+  const s2 = str2.toLowerCase().trim();
+
+  // Perfect match
+  if (s1 === s2) return 1;
+
+  // One contains the other (common with surnames) - this fixes your "Yaswant" issue
+  if (s1.includes(s2) || s2.includes(s1)) {
+    const minLen = Math.min(s1.length, s2.length);
+    const maxLen = Math.max(s1.length, s2.length);
+    return 0.75 + (0.25 * minLen / maxLen); // Will give 0.75-1.0 for substring matches
+  }
+
+  // For other cases, use Jaro-Winkler
+  return jaroWinkler(s1, s2);
+};
+
+const levenshteinDistance = (str1, str2) => {
+  const matrix = [];
+  for (let i = 0; i <= str2.length; i++) {
+    matrix[i] = [i];
+  }
+  for (let j = 0; j <= str1.length; j++) {
+    matrix[0][j] = j;
+  }
+  for (let i = 1; i <= str2.length; i++) {
+    for (let j = 1; j <= str1.length; j++) {
+      if (str2.charAt(i - 1) === str1.charAt(j - 1)) {
+        matrix[i][j] = matrix[i - 1][j - 1];
+      } else {
+        matrix[i][j] = Math.min(
+          matrix[i - 1][j - 1] + 1,
+          matrix[i][j - 1] + 1,
+          matrix[i - 1][j] + 1
+        );
+      }
+    }
+  }
+  return matrix[str2.length][str1.length];
+};
+
+
+
+
+export function HistoryScreen() {
+  const [bills, setBills] = useState([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filteredBills, setFilteredBills] = useState([]);
+  const [visible, setVisible] = useState(false);
+  const [selectedBill, setSelectedBill] = useState(null);
+  const [paidAmount, setPaidAmount] = useState('');
+  const [renameVisible, setRenameVisible] = useState(false);
+  const [newCustomerName, setNewCustomerName] = useState('');
+  const [customerToRename, setCustomerToRename] = useState(null);
+  const [paymentVisible, setPaymentVisible] = useState(false);
+  const [selectedCustomer, setSelectedCustomer] = useState(null);
+  const [paymentAmount, setPaymentAmount] = useState('');
+  const [mergeDialogVisible, setMergeDialogVisible] = useState(false);
+  const [similarGroups, setSimilarGroups] = useState([]);
+  const [currentMergeGroup, setCurrentMergeGroup] = useState(null);
+  const [skippedGroups, setSkippedGroups] = useState(new Set());
+  const [showUnpaidOnly, setShowUnpaidOnly] = useState(false);
+
+  const navigation = useNavigation();
+  const [snackbarVisible, setSnackbarVisible] = useState(false);
+  const [snackbarMessage, setSnackbarMessage] = useState('');
+
+  const displayedBills = useMemo(() => {
+    let baseData = bills;
+
+    // Apply unpaid filter first if active
+    if (showUnpaidOnly) {
+      baseData = bills
+        .map(([date, customers]) => [
+          date,
+          customers.filter(customer => parseFloat(customer.due) > 0)
+        ])
+        .filter(([_, customers]) => customers.length > 0);
+    }
+
+    // Apply search filter if there's a query
+    if (searchQuery.trim()) {
+      const lowerQuery = searchQuery.toLowerCase();
+      return baseData
+        .map(([date, customers]) => [
+          date,
+          customers.filter(customer =>
+            customer.name.toLowerCase().includes(lowerQuery)
+          )
+        ])
+        .filter(([_, customers]) => customers.length > 0);
+    }
+
+    return baseData;
+  }, [bills, showUnpaidOnly, searchQuery]);
+
+
+  const findSimilarCustomers = (customers, threshold = 0.75) => {
+    const similar = [];
+    const processed = new Set();
+
+    console.log('Testing similarity with threshold:', threshold);
+
+    customers.forEach((customer1, i) => {
+      if (processed.has(customer1.name)) return;
+
+      customers.forEach((customer2, j) => {
+        if (i < j && !processed.has(customer2.name)) { // Only compare each pair once
+          const similarity = calculateSimilarity(
+            customer1.name.toLowerCase().trim(),
+            customer2.name.toLowerCase().trim()
+          );
+
+          console.log(`Comparing "${customer1.name}" vs "${customer2.name}": ${similarity}`);
+          if (similarity >= threshold) {
+            const pair = [customer1, customer2]; // Only 2 customers per group
+            console.log('Found similar pair:', pair.map(c => c.name));
+            similar.push(pair);
+            processed.add(customer1.name);
+            processed.add(customer2.name);
+          }
+        }
+      });
+    });
+
+    return similar.filter(group => {
+      const groupKey = group.map(c => c.name.toLowerCase()).sort().join('|');
+      return !skippedGroups.has(groupKey);
+    });
+  };
+
+
+  const checkForSimilarCustomers = async () => {
+    const saved = await AsyncStorage.getItem('savedBills');
+    if (!saved) {
+      console.log('No saved bills found');
+      return;
+    }
+
+    const parsed = JSON.parse(saved);
+    const uniqueCustomers = [...new Map(
+      parsed.map(bill => [bill.name.toLowerCase(), { name: bill.name }])
+    ).values()];
+
+    const similar = findSimilarCustomers(uniqueCustomers, 0.80); // Updated threshold
+
+    if (similar.length > 0) {
+      console.log('Setting dialog visible with group:', similar[0]);
+      setSimilarGroups(similar);
+      setCurrentMergeGroup(similar[0]);
+      setMergeDialogVisible(true);
+
+      // Debug the state
+      setTimeout(() => {
+        console.log('Dialog visible state should be true now');
+      }, 100);
+    } else {
+      setSnackbarMessage('No similar customer names found');
+      setSnackbarVisible(true);
+    }
+  };
+
+
+  const groupByCustomer = (bills) => {
+      const map = {};
+      bills.forEach((bill) => {
+          const nameKey = bill.name.toLowerCase();
+        if (!map[nameKey]) {
+          map[nameKey] = [];
+        }
+        map[nameKey].push({ ...bill, originalName: bill.name });
+      });
+      return Object.entries(map).map(([name, bills]) => ({
+        name,
+        bills,
+      }));
+    };
+
+
+ const computeCustomerDues = async (groupedData) => {
+   const results = [];
+
+   for (const [date, customers] of groupedData) {
+     const updatedCustomers = [];
+
+     for (const customer of customers) {
+       const totalBilled = customer.bills.reduce((sum, b) => sum + parseFloat(b.amount), 0);
+       const stored = await AsyncStorage.getItem(ledgerKey(customer.name));
+       const transactions = stored ? JSON.parse(stored) : [];
+       const totalPaid = transactions.reduce((sum, t) =>
+         t.type === 'given' ? sum + parseFloat(t.amount) : sum, 0);
+       const due = (totalBilled - totalPaid).toFixed(2);
+
+       updatedCustomers.push({ ...customer, due });
+     }
+
+     results.push([date, updatedCustomers]);
+   }
+
+   return results;
+ };
+
+ const deletePaidBills = async () => {
+   Alert.alert(
+     'Archive Paid Bills',
+     'This will hide fully paid bills from the history view. PDF files will be deleted to save storage space. Sales data will be preserved.',
+     [
+       { text: 'Cancel', style: 'cancel' },
+       {
+         text: 'Archive Bills',
+         style: 'destructive',
+         onPress: async () => {
+           try {
+             const saved = await AsyncStorage.getItem('savedBills');
+             if (!saved) return;
+
+             const allBills = JSON.parse(saved);
+             const billsToArchive = [];
+
+             // Calculate dues for each bill
+             for (const bill of allBills) {
+               const customerName = bill.name.toLowerCase();
+               const stored = await AsyncStorage.getItem(ledgerKey(customerName));
+               const transactions = stored ? JSON.parse(stored) : [];
+
+               const customerBills = allBills.filter(b =>
+                 b.name.toLowerCase() === customerName &&
+                 b.status !== 'archived'  // ✅ Only check active bills
+               );
+
+               const totalBilled = customerBills.reduce((sum, b) => sum + parseFloat(b.amount), 0);
+               const totalPaid = transactions.reduce((sum, t) =>
+                 t.type === 'given' ? sum + parseFloat(t.amount) : sum, 0);
+               const due = totalBilled - totalPaid;
+
+               if (due <= 0) {
+                 const customerBillsToArchive = allBills.filter(b =>
+                   b.name.toLowerCase() === customerName &&
+                   b.status !== 'archived'
+                 );
+                 billsToArchive.push(...customerBillsToArchive);
+               }
+             }
+
+             if (billsToArchive.length === 0) {
+               setSnackbarMessage('No fully paid bills found to archive');
+               setSnackbarVisible(true);
+               return;
+             }
+
+             // Delete PDF files and update status
+             let deletedFilesCount = 0;
+             const updatedBills = allBills.map(bill => {
+               const shouldArchive = billsToArchive.some(b => b.timestamp === bill.timestamp);
+
+               if (shouldArchive && bill.pdfUri) {
+                 RNFS.unlink(bill.pdfUri).catch(err => console.log('Error deleting PDF:', err));
+                 deletedFilesCount++;
+               }
+
+               return shouldArchive
+                 ? { ...bill, status: 'archived', pdfUri: undefined }  // ✅ Change status
+                 : bill;
+             });
+
+             // Save updated bills
+             await AsyncStorage.setItem('savedBills', JSON.stringify(updatedBills));
+
+             // Refresh display (only show active bills)
+             const activeBills = updatedBills.filter(b => b.status === 'active');
+             const grouped = groupCustomersByLatestBillDate(activeBills);
+             const withDues = await computeCustomerDues(grouped);
+             setBills(withDues);
+
+             const archivedCustomersCount = [...new Set(billsToArchive.map(b => b.name.toLowerCase()))].length;
+
+             setSnackbarMessage(
+               `Archived ${billsToArchive.length} paid bills for ${archivedCustomersCount} customers and deleted ${deletedFilesCount} PDF files.`
+             );
+             setSnackbarVisible(true);
+
+           } catch (error) {
+             console.error('Error archiving paid bills:', error);
+             setSnackbarMessage('Error archiving paid bills');
+             setSnackbarVisible(true);
+           }
+         }
+       }
+     ]
+   );
+ };
+
+ const toTitleCase = (str) =>
+  str.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+
+ const groupCustomersByLatestBillDate = (bills) => {
+   const customerMap = {};
+
+   bills.forEach((bill) => {
+       const nameKey = bill.name.toLowerCase();
+     if (!customerMap[nameKey]) {
+       customerMap[nameKey] = [];
+     }
+     customerMap[nameKey].push({ ...bill, originalName: bill.name });
+   });
+
+   const customerGroups = Object.entries(customerMap).map(([name, customerBills]) => {
+     const latestTimestamp = Math.max(...customerBills.map(b => b.timestamp));
+     const latestDate = customerBills.find(b => b.timestamp === latestTimestamp)?.date || '';
+     return { name, latestDate, bills: customerBills };
+   });
+
+   // Group by latestDate
+   const dateMap = {};
+   customerGroups.forEach((group) => {
+     if (!dateMap[group.latestDate]) {
+       dateMap[group.latestDate] = [];
+     }
+     dateMap[group.latestDate].push(group);
+   });
+
+   // Return sorted date groups
+   return Object.entries(dateMap)
+     .sort((a, b) => new Date(b[0]) - new Date(a[0]));
+ };
+
+  useFocusEffect(
+    useCallback(() => {
+      const loadBills = async () => {
+        // Add this line to load skipped groups
+        const savedSkipped = await AsyncStorage.getItem('skippedGroups');
+        if (savedSkipped) {
+          setSkippedGroups(new Set(JSON.parse(savedSkipped)));
+        }
+
+        const saved = await AsyncStorage.getItem('savedBills');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          const activeBills = parsed.filter(b => b.status !== 'archived');
+          const grouped = groupCustomersByLatestBillDate(activeBills);
+          const withDues = await computeCustomerDues(grouped);
+          setBills(withDues);
+
+          // Clear any existing filtered bills when reloading
+          setFilteredBills([]);
+        }
+      };
+
+      loadBills();
+    }, [showUnpaidOnly]) // Keep this dependency
+  );
+
+  const deleteBill = async (timestamp) => {
+    const filtered = bills.filter((b) => b.timestamp !== timestamp);
+    setBills(filtered);
+    setFilteredBills(filtered);
+    await AsyncStorage.setItem('savedBills', JSON.stringify(filtered));
+  };
+
+   const formatDate = (dateStr) => {
+     let d;
+
+     // Try parsing DD-MM-YYYY (if some legacy ones still exist)
+     if (/^\d{2}-\d{2}-\d{4}$/.test(dateStr)) {
+       const [day, month, year] = dateStr.split('-').map(Number);
+       d = new Date(year, month - 1, day);
+     } else {
+       d = new Date(dateStr); // Handles ISO
+     }
+
+     const day = d.getDate();
+     const month = d.toLocaleString('default', { month: 'long' });
+
+     const suffix =
+       day % 10 === 1 && day !== 11 ? 'st' :
+       day % 10 === 2 && day !== 12 ? 'nd' :
+       day % 10 === 3 && day !== 13 ? 'rd' : 'th';
+
+     return `${day}${suffix} ${month}`;
+   };
+
+   const unarchiveCustomer = async (customerName) => {
+     try {
+       const allBills = JSON.parse(await AsyncStorage.getItem('savedBills') || '[]');
+
+       const customerBills = allBills.filter(
+         bill => bill.name.toLowerCase() === customerName.toLowerCase() &&
+                 bill.status === 'archived'
+       );
+
+       if (customerBills.length === 0) {
+         setSnackbarMessage('No archived bills found for this customer');
+         setSnackbarVisible(true);
+         return;
+       }
+
+       // Change status back to active
+       const updatedBills = allBills.map(bill =>
+         bill.name.toLowerCase() === customerName.toLowerCase() && bill.status === 'archived'
+           ? { ...bill, status: 'active' }
+           : bill
+       );
+
+       await AsyncStorage.setItem('savedBills', JSON.stringify(updatedBills));
+
+       // Refresh display
+       const activeBills = updatedBills.filter(b => b.status === 'active');
+       const grouped = groupCustomersByLatestBillDate(activeBills);
+       const withDues = await computeCustomerDues(grouped);
+       setBills(withDues);
+
+       if (searchQuery.trim()) {
+         setFilteredBills(withDues);
+       }
+
+       setSnackbarMessage(`Restored ${customerBills.length} bills for ${customerName}`);
+       setSnackbarVisible(true);
+
+     } catch (error) {
+       console.error('Error unarchiving customer:', error);
+       setSnackbarMessage('Error restoring customer bills');
+       setSnackbarVisible(true);
+     }
+   };
+   // Function to show archived customers
+   const showArchivedCustomers = async () => {
+     try {
+       const allBills = JSON.parse(await AsyncStorage.getItem('savedBills') || '[]');
+       const archivedBills = allBills.filter(b => b.status === 'archived');  // ✅ Filter by status
+
+       if (archivedBills.length === 0) {
+         setSnackbarMessage('No archived customers found');
+         setSnackbarVisible(true);
+         return;
+       }
+
+       // Group by customer name
+       const customerMap = {};
+       archivedBills.forEach(bill => {
+         const nameKey = bill.name.toLowerCase();
+         if (!customerMap[nameKey]) {
+           customerMap[nameKey] = {
+             name: bill.name,
+             billCount: 0,
+             totalAmount: 0
+           };
+         }
+         customerMap[nameKey].billCount++;
+         customerMap[nameKey].totalAmount += parseFloat(bill.amount);
+       });
+
+       const archivedCustomers = Object.values(customerMap);
+       const customerNames = archivedCustomers.slice(0, 5).map(c =>
+         `${c.name} (${c.billCount} bills, ₹${c.totalAmount.toFixed(2)})`
+       ).join('\n');
+
+       Alert.alert(
+         'Archived Customers',
+         `Found ${archivedCustomers.length} archived customers:\n\n${customerNames}${archivedCustomers.length > 5 ? '\n\n...and more' : ''}`,
+         [
+           { text: 'OK' },
+           {
+             text: 'Restore All',
+             onPress: async () => {
+               const updatedBills = allBills.map(bill =>
+                 bill.status === 'archived' ? { ...bill, status: 'active' } : bill  // ✅ Change status back
+               );
+
+               await AsyncStorage.setItem('savedBills', JSON.stringify(updatedBills));
+
+               const activeBills = updatedBills.filter(b => b.status === 'active');
+               const grouped = groupCustomersByLatestBillDate(activeBills);
+               const withDues = await computeCustomerDues(grouped);
+               setBills(withDues);
+
+               setSnackbarMessage(`Restored all ${archivedBills.length} archived bills`);
+               setSnackbarVisible(true);
+             }
+           }
+         ]
+       );
+
+     } catch (error) {
+       console.error('Error showing archived customers:', error);
+       setSnackbarMessage('Error loading archived customers');
+       setSnackbarVisible(true);
+     }
+   };
+
+
+   const cleanupDuplicateArchives = async () => {
+     try {
+       const archivedBills = JSON.parse(await AsyncStorage.getItem('archivedBills') || '[]');
+
+       if (archivedBills.length === 0) return;
+
+       // Remove duplicates based on timestamp
+       const uniqueArchived = archivedBills.reduce((unique, bill) => {
+         const exists = unique.some(existingBill => existingBill.timestamp === bill.timestamp);
+         if (!exists) {
+           unique.push(bill);
+         }
+         return unique;
+       }, []);
+
+       if (uniqueArchived.length !== archivedBills.length) {
+         await AsyncStorage.setItem('archivedBills', JSON.stringify(uniqueArchived));
+         console.log(`Removed ${archivedBills.length - uniqueArchived.length} duplicate archived bills`);
+
+         setSnackbarMessage(`Cleaned up ${archivedBills.length - uniqueArchived.length} duplicate archived bills`);
+         setSnackbarVisible(true);
+       } else {
+         setSnackbarMessage('No duplicate archived bills found');
+         setSnackbarVisible(true);
+       }
+     } catch (error) {
+       console.error('Error cleaning up duplicates:', error);
+       setSnackbarMessage('Error cleaning up duplicates');
+       setSnackbarVisible(true);
+     }
+   };
+
+
+
+
+
+    return (
+       <>
+       <View style={{ padding: 12, backgroundColor: '#FAFAFA' }}>
+         <TextInput
+           label="Search by Customer Name"
+           value={searchQuery}
+           onChangeText={(query) => {
+             setSearchQuery(query);
+           }}
+           mode="outlined"
+           textColor="#000" // <-- this is the key line
+           theme={{
+             colors: {
+               background: '#F8F9FA',
+               primary: '#6C5CE7',
+               placeholder: '#666',
+             },
+           }}
+           style={{
+             backgroundColor: '#F8F9FA',
+             marginBottom: 16,
+           }}
+         />
+
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      contentContainerStyle={{ paddingHorizontal: 16 }}
+      style={{ marginBottom: 8 }}
+    >
+
+      <View style={{ flexDirection: 'row', gap: 8 }}>
+        <Pressable
+          onPress={() => {
+            checkForSimilarCustomers();
+          }}
+          style={{
+            backgroundColor: '#6C5CE7',
+            paddingHorizontal: 16,
+            paddingVertical: 8,
+            borderRadius: 8,
+          }}
+        >
+          <Text style={{ color: 'white', fontSize: 12, fontWeight: '600' }}>
+            Find Similar Names
+          </Text>
+        </Pressable>
+
+        <Pressable
+          style={{
+            backgroundColor: '#6C5CE7',
+            paddingHorizontal: 16,
+            paddingVertical: 8,
+            borderRadius: 8,
+          }}
+          onPress={async () => {
+            setSkippedGroups(new Set());
+            await AsyncStorage.removeItem('skippedGroups'); // Clear from storage
+          }}
+        >
+          <Text style={{ color: 'white', fontSize: 12, fontWeight: '600' }}>
+            Reset Skipped ({skippedGroups.size})
+          </Text>
+        </Pressable>
+
+        <Pressable
+            onPress={deletePaidBills}
+            style={{
+              backgroundColor: '#E53E3E',
+              paddingHorizontal: 16,
+              paddingVertical: 8,
+              borderRadius: 8,
+            }}
+          >
+            <Text style={{ color: 'white', fontSize: 12, fontWeight: '600' }}>
+              Delete Paid
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={async () => {
+              const success = await migrateToStatusSystem();
+              if (success) {
+                setSnackbarMessage('Migration successful! Please restart the app.');
+                setSnackbarVisible(true);
+                // Reload bills
+                const saved = await AsyncStorage.getItem('savedBills');
+                if (saved) {
+                  const parsed = JSON.parse(saved);
+                  const grouped = groupCustomersByLatestBillDate(parsed);
+                  const withDues = await computeCustomerDues(grouped);
+                  setBills(withDues);
+                }
+              }
+            }}
+            style={{
+              backgroundColor: '#2196F3',
+              paddingHorizontal: 16,
+              paddingVertical: 8,
+              borderRadius: 8,
+            }}
+          >
+            <Text style={{ color: 'white', fontSize: 12, fontWeight: '600' }}>
+              Migrate Data
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={showArchivedCustomers}
+            style={{
+              backgroundColor: '#9C27B0',
+              paddingHorizontal: 16,
+              paddingVertical: 8,
+              borderRadius: 8,
+            }}
+          >
+            <Text style={{ color: 'white', fontSize: 12, fontWeight: '600' }}>
+              View Archived
+            </Text>
+          </Pressable>
+
+          <Pressable
+          onPress={() => {
+            setShowUnpaidOnly(!showUnpaidOnly);
+          }}
+          style={{
+            backgroundColor: showUnpaidOnly ? '#FF5722' : '#6C5CE7',
+            paddingHorizontal: 16,
+            paddingVertical: 8,
+            borderRadius: 8,
+          }}
+        >
+          <Text style={{ color: 'white', fontSize: 12, fontWeight: '600' }}>
+            {showUnpaidOnly ? 'Show All' : 'Sort Unpaid'}
+          </Text>
+        </Pressable>
+
+      </View>
+    </ScrollView>
+       </View>
+
+
+     {displayedBills.length === 0 ? (
+       <View style={{
+         flex: 1,
+         justifyContent: 'center',
+         alignItems: 'center',
+         padding: 40,
+         backgroundColor: '#FAFAFA'
+       }}>
+         <View style={{
+           backgroundColor: '#FFFFFF',
+           padding: 32,
+           borderRadius: 16,
+           alignItems: 'center',
+           elevation: 2
+         }}>
+           <Text style={{ fontSize: 18, fontWeight: '600', color: '#666', marginBottom: 8 }}>
+             No Bills Found
+           </Text>
+           <Text style={{ fontSize: 14, color: '#999', textAlign: 'center' }}>
+             Start creating bills to see your customer history here
+           </Text>
+         </View>
+       </View>
+     ) : (
+
+    <FlatList
+      data={displayedBills}
+      keyExtractor={(item, index) => `date-${item[0]}-${index}`}
+      renderItem={({ item,index:dateIndex}) => {
+          const [date, customers] = item;
+          return(
+          <View>
+              <View style={{
+                backgroundColor: '#F1F3F4',
+                paddingHorizontal: 16,
+                paddingVertical: 8,
+                marginHorizontal: 8,
+                marginTop: 16,
+                borderRadius: 8
+              }}>
+                <Text style={{
+                  fontWeight: '600',
+                  fontSize: 14,
+                  color: '#666666',
+                  textAlign: 'center'
+                }}>
+                  {formatDate(date)}
+                </Text>
+              </View>
+
+          {customers.map((customer,customerIndex) => (
+           <Swipeable
+           key={`customer-${customer.name.toLowerCase()}-${dateIndex}-${customerIndex}`}
+
+           leftThreshold={120}
+          renderLeftActions={(progress, dragX) => {
+            const scale = dragX.interpolate({
+              inputRange: [0, 120],
+              outputRange: [1, 2.5],
+              extrapolate: 'clamp',
+            });
+
+            const backgroundColor = dragX.interpolate({
+              inputRange: [0, 80, 120],
+              outputRange: ['#4CAF50', '#2E7D32', '#1B5E20'],
+              extrapolate: 'clamp',
+            });
+
+            return (
+              <View style={{
+                flex: 1,
+                backgroundColor: '#FF5722',
+                justifyContent: 'center',
+                alignItems: 'center',
+                paddingHorizontal: 20
+              }}>
+                <Animated.View>
+                  <IconButton
+                    icon="cash"
+                    iconColor="white"
+                    size={24}
+                    style={{
+                      backgroundColor: backgroundColor,
+                      transform: [{ scale }],
+                    }}
+                    onPress={async () => {
+                      const dueAmount = parseFloat(customer.due);
+                      if (dueAmount <= 0) return;
+
+                      const customerName = customer.name.toLowerCase();
+                      const stored = await AsyncStorage.getItem(ledgerKey(customerName));
+                      const transactions = stored ? JSON.parse(stored) : [];
+
+                      const newTransaction = {
+                        id: Date.now(),
+                        type: 'given',
+                        amount: dueAmount,
+                        date: new Date().toISOString().split('T')[0],
+                        timestamp: Date.now()
+                      };
+
+                      transactions.push(newTransaction);
+                      await AsyncStorage.setItem(ledgerKey(customerName), JSON.stringify(transactions));
+
+                      const saved = await AsyncStorage.getItem('savedBills');
+                      if (saved) {
+                        const parsed = JSON.parse(saved);
+                        const grouped = groupCustomersByLatestBillDate(parsed);
+                        const withDues = await computeCustomerDues(grouped);
+                        setBills(withDues);
+                        setFilteredBills(withDues);
+                      }
+
+                      setSnackbarMessage(`₹${dueAmount} payment recorded for ${customer.originalName || toTitleCase(customer.name)} - Fully Paid!`);
+                      setSnackbarVisible(true);
+
+                      Vibration.vibrate(100);
+
+                      // Close the swipeable after payment
+                      customer.swipeableRef && customer.swipeableRef.close();
+                    }}
+                  />
+                </Animated.View>
+              </View>
+            );
+          }}
+          ref={(ref) => { customer.swipeableRef = ref; }}
+          onSwipeableLeftOpen={() => {
+            // Auto-trigger payment only when fully swiped past threshold (120px)
+            setTimeout(async () => {
+              const dueAmount = parseFloat(customer.due);
+              if (dueAmount <= 0) {
+                // Close the swipeable even if no payment is due
+                customer.swipeableRef && customer.swipeableRef.close();
+                return;
+              }
+
+              const customerName = customer.name.toLowerCase();
+              const stored = await AsyncStorage.getItem(ledgerKey(customerName));
+              const transactions = stored ? JSON.parse(stored) : [];
+
+              const newTransaction = {
+                id: Date.now(),
+                type: 'given',
+                amount: dueAmount,
+                date: new Date().toISOString().split('T')[0],
+                timestamp: Date.now()
+              };
+
+              transactions.push(newTransaction);
+              await AsyncStorage.setItem(ledgerKey(customerName), JSON.stringify(transactions));
+
+              const saved = await AsyncStorage.getItem('savedBills');
+              if (saved) {
+                const parsed = JSON.parse(saved);
+                const grouped = groupCustomersByLatestBillDate(parsed);
+                const withDues = await computeCustomerDues(grouped);
+                setBills(withDues);
+                setFilteredBills(withDues);
+              }
+
+              setSnackbarMessage(`₹${dueAmount} payment recorded for ${customer.originalName || toTitleCase(customer.name)} - Fully Paid!`);
+              setSnackbarVisible(true);
+
+              Vibration.vibrate(100);
+
+              // Close the swipeable after payment
+              customer.swipeableRef && customer.swipeableRef.close();
+            }, 0);
+          }}
+          onSwipeableClose={() => {
+            // Card returns to original position - no additional action needed
+          }}
+           renderRightActions={() => (
+             <View style={{ flexDirection: 'row', alignItems: 'center', marginRight: 8 }}>
+               <IconButton
+                 icon="pencil"
+                 iconColor="white"
+                 size={20}
+                 containerColor="#FF9800"
+                 style={{ marginRight: 4 }}
+                 onPress={() => {
+
+                   customer.swipeableRef && customer.swipeableRef.close();
+                   setCustomerToRename(customer);
+                   setNewCustomerName(customer.originalName || toTitleCase(customer.name));
+                   setRenameVisible(true);
+                 }}
+               />
+               <IconButton
+                 icon="delete"
+                 iconColor="white"
+                 size={20}
+                 containerColor="#F44336"
+                 onPress={() => {
+                    Alert.alert('Delete All Bills?', `Delete all bills for ${customer.name}?`, [
+                      { text: 'Cancel' },
+                      {
+                        text: 'Delete',
+                        onPress: async () => {
+                          const saved = await AsyncStorage.getItem('savedBills');
+                          if (saved) {
+                            const all = JSON.parse(saved);
+
+                            // Find bills to delete and get their file paths
+                            const billsToDelete = all.filter(b => b.name.toLowerCase() === customer.name.toLowerCase());
+
+                            const remaining = all.filter(b => b.name.toLowerCase() !== customer.name.toLowerCase());
+
+                            await AsyncStorage.setItem('savedBills', JSON.stringify(remaining));
+                            await AsyncStorage.removeItem(ledgerKey(customer.name));
+
+                            // DELETE THE ACTUAL FILES
+                            for (const bill of billsToDelete) {
+                              if (bill.pdfUri) { // or whatever property stores the file path
+                                try {
+                                  await RNFS.unlink(bill.pdfUri); // You'll need react-native-fs
+                                  console.log('Deleted file:', bill.pdfUri);
+                                } catch (error) {
+                                  console.log('Error deleting file:', error);
+                                }
+                              }
+                            }
+
+                            const grouped = groupCustomersByLatestBillDate(remaining);
+                            const withDues = await computeCustomerDues(grouped);
+                            setBills(withDues);
+                            setFilteredBills(withDues);
+
+                            setSnackbarMessage(`Deleted bills and ledger for ${customer.name}`);
+                            setSnackbarVisible(true);
+                          }
+                        }
+                      },
+                    ])
+                }
+                  }
+               />
+             </View>
+           )}
+
+
+         >
+         <Pressable style={{ backgroundColor: '#FFFFFF' }}>
+           <Card
+             style={{
+               margin: 8,
+               backgroundColor: '#FFFFFF',
+               borderRadius: 16,           // Change from 12
+               elevation: 3,              // Increase from 2
+               borderLeftWidth: 4,
+               borderLeftColor: parseFloat(customer.due) > 0 ? '#FF5722' : '#4CAF50', // Red if due, green if paid
+               shadowColor: '#000',
+               shadowOffset: { width: 0, height: 2 },
+               shadowOpacity: 0.1,
+               shadowRadius: 8,
+             }}
+           >
+             <Card.Content>
+
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <Text style={{ fontWeight: 'bold', fontSize: 16, color: '#000' }}>
+                    {customer.originalName || toTitleCase(customer.name)}
+                  </Text>
+                  <View style={{
+                    backgroundColor: parseFloat(customer.due) > 0 ? '#FFEBEE' : '#E8F5E8',
+                    paddingHorizontal: 8,
+                    paddingVertical: 4,
+                    borderRadius: 12
+                  }}>
+                    <Text style={{
+                      fontSize: 12,
+                      fontWeight: '600',
+                      color: parseFloat(customer.due) > 0 ? '#D32F2F' : '#2E7D32'
+                    }}>
+                      ₹{customer.due} {parseFloat(customer.due) > 0 ? 'DUE' : 'PAID'}
+                    </Text>
+                  </View>
+                </View>
+
+
+              {customer.bills.sort((a, b) => b.timestamp - a.timestamp).map((bill, billIndex) => (
+                <Pressable
+                  key={`bill-${bill.timestamp}-${billIndex}`}
+                  onPress={() => navigation.navigate('Ledger', { customerName: customer.name })}
+                  style={{
+                    backgroundColor: billIndex % 2 === 0 ? '#FAFAFA' : '#FFFFFF',
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    borderRadius: 8,
+                    marginVertical: 2
+                  }}
+                >
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <Text style={{ color: '#000', fontSize: 14 }}>{bill.date}</Text>
+                    <Text style={{ color: '#000', fontWeight: '600' }}>₹{bill.amount}</Text>
+                  </View>
+                </Pressable>
+              ))}
+
+             </Card.Content>
+           </Card>
+         </Pressable>
+
+         </Swipeable>
+
+     ))}
+ </View>
+ );
+ }}
+
+    />
+)}
+<Portal>
+  <Dialog
+    visible={renameVisible}
+    onDismiss={() => setRenameVisible(false)}
+    style={{
+      backgroundColor: '#FFFFFF',
+      borderRadius: 16,
+      elevation: 8,
+      shadowColor: '#000',
+      shadowOffset: { width: 0, height: 4 },
+      shadowOpacity: 0.15,
+      shadowRadius: 12,
+    }}
+  >
+    <Dialog.Title style={{
+      color: '#000',
+      fontSize: 18,
+      fontWeight: '600',
+      paddingBottom: 8,
+      borderBottomWidth: 1,
+      borderBottomColor: '#F1F3F4',
+      marginBottom: 16
+    }}>
+      Edit Customer Name
+    </Dialog.Title>
+
+    <Dialog.Content style={{ paddingHorizontal: 24 }}>
+      {customerToRename && (
+        <>
+          <View style={{
+            backgroundColor: '#F8F9FA',
+            padding: 12,
+            borderRadius: 8,
+            marginBottom: 16,
+            borderLeftWidth: 3,
+            borderLeftColor: '#FF9800'
+          }}>
+            <Text style={{
+              fontSize: 12,
+              color: '#666',
+              marginBottom: 4
+            }}>
+              Current Name:
+            </Text>
+            <Text style={{
+              fontSize: 16,
+              color: '#000',
+              fontWeight: '500'
+            }}>
+              {customerToRename.originalName || customerToRename.name}
+            </Text>
+          </View>
+
+          <TextInput
+            label="New Customer Name"
+            value={newCustomerName}
+            onChangeText={setNewCustomerName}
+            mode="outlined"
+            theme={{
+              colors: {
+                primary: '#6C5CE7',
+                onSurfaceVariant: '#666',
+                text: '#000',
+                background: '#F8F9FA',
+                outline: '#E0E0E0',
+                onSurfaceDisabled: '#999'
+              }
+            }}
+            style={{
+              backgroundColor: '#F8F9FA',
+              marginBottom: 8
+            }}
+            textColor="#000"
+            contentStyle={{
+              color: '#000',
+              fontSize: 16
+            }}
+            outlineStyle={{
+              borderRadius: 12,
+              borderWidth: 1.5
+            }}
+          />
+
+          <Text style={{
+            fontSize: 12,
+            color: '#666',
+            fontStyle: 'italic',
+            marginTop: 4
+          }}>
+            This will update the name across all bills and ledger entries
+          </Text>
+        </>
+      )}
+    </Dialog.Content>
+
+    <Dialog.Actions style={{
+      paddingHorizontal: 24,
+      paddingTop: 20,
+      paddingBottom: 16
+    }}>
+      <Button
+        onPress={() => setRenameVisible(false)}
+        style={{
+          borderRadius: 8,
+          marginRight: 8
+        }}
+        labelStyle={{
+          color: '#666',
+          fontSize: 14,
+          fontWeight: '500'
+        }}
+      >
+        Cancel
+      </Button>
+
+      <Button
+        onPress={async () => {
+          if (!newCustomerName.trim()) return;
+
+          const saved = await AsyncStorage.getItem('savedBills');
+          if (saved) {
+            let all = JSON.parse(saved);
+            const oldName = customerToRename.name.toLowerCase();
+            const updated = all.map(bill =>
+              bill.name.toLowerCase() === oldName
+                ? { ...bill, name: newCustomerName }
+                : bill
+            );
+
+            await AsyncStorage.setItem('savedBills', JSON.stringify(updated));
+
+            const grouped = groupCustomersByLatestBillDate(updated);
+            const withDues = await computeCustomerDues(grouped);
+            setBills(withDues);
+            setFilteredBills(withDues);
+
+            // Move ledger if it exists.
+            // Guard: renaming "raju" -> "Raju" normalizes to the SAME key, so
+            // removing the source afterwards would delete the ledger we just wrote.
+            const fromKey = ledgerKey(oldName);
+            const toKey = ledgerKey(newCustomerName);
+            const oldLedger = await AsyncStorage.getItem(fromKey);
+            if (oldLedger && fromKey !== toKey) {
+              await AsyncStorage.setItem(toKey, oldLedger);
+              await AsyncStorage.removeItem(fromKey);
+            }
+
+            setSnackbarMessage(`Renamed to ${newCustomerName}`);
+            setSnackbarVisible(true);
+          }
+
+          setRenameVisible(false);
+          setNewCustomerName('');
+          setCustomerToRename(null);
+        }}
+        mode="contained"
+        style={{
+          backgroundColor: '#6C5CE7',
+          borderRadius: 8,
+          elevation: 2
+        }}
+        labelStyle={{
+          color: 'white',
+          fontSize: 14,
+          fontWeight: '600'
+        }}
+        disabled={!newCustomerName.trim()}
+      >
+        Save
+      </Button>
+    </Dialog.Actions>
+  </Dialog>
+</Portal>
+
+    <Portal>
+      <Dialog
+        visible={mergeDialogVisible}
+        onDismiss={async () => {
+          // Save skipped groups when dialog is dismissed
+          await AsyncStorage.setItem('skippedGroups', JSON.stringify([...skippedGroups]));
+          setMergeDialogVisible(false);
+        }}
+        style={{
+          backgroundColor: '#FFFFFF',
+          borderRadius: 16,
+          elevation: 8,
+          shadowColor: '#000',
+          shadowOffset: { width: 0, height: 4 },
+          shadowOpacity: 0.15,
+          shadowRadius: 12,
+        }}
+      >
+        <Dialog.Title style={{
+          color: '#000',
+          fontSize: 18,
+          fontWeight: '600',
+          paddingBottom: 8,
+          borderBottomWidth: 1,
+          borderBottomColor: '#F1F3F4',
+          marginBottom: 16
+        }}>
+          Similar Customer Names Found
+        </Dialog.Title>
+
+        <Dialog.Content style={{ paddingHorizontal: 24 }}>
+          {currentMergeGroup && (
+            <>
+              <Text style={{
+                marginBottom: 16,
+                color: '#000',
+                fontSize: 14,
+                lineHeight: 20
+              }}>
+                Do you want to merge these similar customer names?
+              </Text>
+
+              <View style={{
+                backgroundColor: '#F8F9FA',
+                borderRadius: 12,
+                padding: 16,
+                marginBottom: 16,
+                borderLeftWidth: 4,
+                borderLeftColor: '#6C5CE7'
+              }}>
+                {currentMergeGroup.map((customer, index) => (
+                  <View key={index} style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    marginVertical: 4,
+                    paddingVertical: 4
+                  }}>
+                    <Text style={{
+                      color: index === 0 ? '#6C5CE7' : '#666',
+                      fontSize: 16,
+                      fontWeight: index === 0 ? '600' : '400',
+                      flex: 1
+                    }}>
+                      {index === 0 ? '→ ' : '   '}
+                      {customer.name}
+                    </Text>
+                    {index === 0 && (
+                      <View style={{
+                        backgroundColor: '#6C5CE7',
+                        paddingHorizontal: 8,
+                        paddingVertical: 2,
+                        borderRadius: 8
+                      }}>
+                        <Text style={{ color: 'white', fontSize: 10, fontWeight: '600' }}>
+                          PRIMARY
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+                ))}
+              </View>
+
+              <View style={{
+                backgroundColor: '#E8F5E8',
+                padding: 12,
+                borderRadius: 8,
+                borderLeftWidth: 3,
+                borderLeftColor: '#4CAF50'
+              }}>
+                <Text style={{
+                  fontSize: 12,
+                  color: '#2E7D32',
+                  fontWeight: '500'
+                }}>
+                  ✓ All records will be merged into: {currentMergeGroup[0]?.name}
+                </Text>
+              </View>
+            </>
+          )}
+        </Dialog.Content>
+
+        <Dialog.Actions style={{
+          paddingHorizontal: 24,
+          paddingTop: 20,
+          paddingBottom: 16
+        }}>
+          <Button
+            onPress={() => {
+              const groupKey = currentMergeGroup.map(c => c.name.toLowerCase()).sort().join('|');
+              const newSkipped = new Set([...skippedGroups, groupKey]);
+              setSkippedGroups(newSkipped);
+
+              // Show next group
+              const remaining = similarGroups.slice(1);
+              if (remaining.length > 0) {
+                setSimilarGroups(remaining);
+                setCurrentMergeGroup(remaining[0]);
+              } else {
+                // Only save to AsyncStorage when dialog closes
+                AsyncStorage.setItem('skippedGroups', JSON.stringify([...newSkipped]));
+                setMergeDialogVisible(false);
+              }
+            }}
+            style={{
+              borderRadius: 8,
+              marginRight: 8
+            }}
+            labelStyle={{
+              color: '#666',
+              fontSize: 14,
+              fontWeight: '500'
+            }}
+          >
+            Skip
+          </Button>
+
+          <Button
+            onPress={async () => {
+              // Your existing merge logic here...
+              if (!currentMergeGroup) return;
+
+              const targetName = currentMergeGroup[0].name;
+              const namesToMerge = currentMergeGroup.slice(1).map(c => c.name.toLowerCase());
+
+              const saved = await AsyncStorage.getItem('savedBills');
+              if (saved) {
+                let all = JSON.parse(saved);
+                const updated = all.map(bill =>
+                  namesToMerge.includes(bill.name.toLowerCase())
+                    ? { ...bill, name: targetName }
+                    : bill
+                );
+
+                await AsyncStorage.setItem('savedBills', JSON.stringify(updated));
+
+                // Merge ledgers into the target customer.
+                // Guard: a source name that normalizes to the target's own key is
+                // already the target — merging it would duplicate every payment and
+                // then delete the result.
+                const targetKey = ledgerKey(targetName);
+                for (const nameToMerge of namesToMerge) {
+                  const sourceKey = ledgerKey(nameToMerge);
+                  if (sourceKey === targetKey) continue;
+
+                  const ledger = await AsyncStorage.getItem(sourceKey);
+                  if (ledger) {
+                    const targetLedger = await AsyncStorage.getItem(targetKey) || '[]';
+                    const mergedTransactions = [
+                      ...JSON.parse(targetLedger),
+                      ...JSON.parse(ledger)
+                    ];
+                    await AsyncStorage.setItem(targetKey, JSON.stringify(mergedTransactions));
+                    await AsyncStorage.removeItem(sourceKey);
+                  }
+                }
+
+                // Refresh the bills
+                const grouped = groupCustomersByLatestBillDate(updated);
+                const withDues = await computeCustomerDues(grouped);
+                setBills(withDues);
+                setFilteredBills(withDues);
+
+                setSnackbarMessage(`Merged customers into: ${targetName}`);
+                setSnackbarVisible(true);
+              }
+
+              // Show next group or close
+              const remaining = similarGroups.slice(1);
+              if (remaining.length > 0) {
+                setSimilarGroups(remaining);
+                setCurrentMergeGroup(remaining[0]);
+              } else {
+                // Save skipped groups when dialog closes
+                await AsyncStorage.setItem('skippedGroups', JSON.stringify([...skippedGroups]));
+                setMergeDialogVisible(false);
+              }
+            }}
+            mode="contained"
+            style={{
+              backgroundColor: '#6C5CE7',
+              borderRadius: 8,
+              elevation: 2
+            }}
+            labelStyle={{
+              color: 'white',
+              fontSize: 14,
+              fontWeight: '600'
+            }}
+          >
+            Merge
+          </Button>
+        </Dialog.Actions>
+      </Dialog>
+    </Portal>
+
+    <Snackbar
+      visible={snackbarVisible}
+      onDismiss={() => setSnackbarVisible(false)}
+      duration={3000}
+      action={{
+        label: 'Close',
+        onPress: () => setSnackbarVisible(false),
+      }}
+    >
+      {snackbarMessage}
+    </Snackbar>
+
+
+    </>
+  );
+}
+
+const styles = StyleSheet.create({
+    text:{
+        color:'white'
+
+        },
+
+    })
