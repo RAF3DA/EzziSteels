@@ -2131,3 +2131,74 @@ installed on the emulator and driven through the app:
 **Testing on the real artefact is the point.** Every previous round verified a
 proxy build; this is the first release APK that was itself installed and driven
 before being handed over.
+
+### Selecting several bills at once ✅
+
+Long-press any row, or tap **Select**. The toolbar is REPLACED rather than
+extended — "Show archived" and "Archive paid" act on the whole list, and putting
+two different scopes in one row invites acting on the wrong one. Rows do not
+swipe while selecting: a swipe that pays one bill while four others are ticked
+cannot be read unambiguously, and both gestures want the same drag.
+
+- **🐞 It exposed that the two screens had already drifted.** Bills capped a
+  payment at what the customer still owed and tagged it to the bill; the
+  **Ledger recorded the bill's full total, uncapped and untagged**. So settling a
+  part-paid bill from the Ledger pushed the account into CREDIT — money the shop
+  owes BACK — and the untagged payment meant Bills could not show that bill as
+  paid. Both now go through `core/services/settlement.ts`.
+- **`settleBills()` is STRICTLY SEQUENTIAL, and that is correctness.** The cap is
+  READ from the database, so six bills for one customer computed in parallel all
+  read the balance from before any of them was written. Awaiting each in turn is
+  what makes the second read see the first result — the same guarantee
+  `payQueue` gives a burst of swipes.
+- `settlementRule.ts` holds the pure part with **no repository import**, for the
+  same reason `parseLegacy.ts` and `periods.ts` have none. 7 tests.
+- **The Ledger has no undo bar; Bills has one.** Both paths confirm on a sheet
+  first, so neither is gesture-only — but the asymmetry is real and worth
+  closing if the shop ever asks.
+
+Verified on the release APK: two bills totalling **₹51,600 against an account
+owing ₹24,000 recorded exactly ₹24,000**, balance ₹0, nothing in credit.
+
+### Delivery locations now GROW with use ✅
+
+The shop's ask: *"any new location added must be included in the list of saved
+locations"*. The curated list alone meant a village they had started covering had
+to be retyped in full on every bill until someone shipped a new APK.
+
+- **`billRepo.listUsedLocations()`** reads the distinct places off the bills, and
+  `core/services/deliveryLocations.ts` merges them with `DELIVERY_LOCATIONS`.
+  Using a place is what remembers it — no new table, no new setting.
+- **No `status` filter on that query.** It is neither an analytics nor a balance
+  question but a VOCABULARY: archiving an invoice does not un-deliver the goods,
+  and a place the shop has been to is still a place it can go.
+- **The curated spelling WINS a collision**, case- and whitespace-insensitively.
+  That is what stops the new feature quietly undoing the old one: typing "mhow"
+  in a hurry must not put a second Mhow beside the list's, or the Vehicle screen
+  gets two rows for one village again — which is the whole reason the field
+  stopped being free text.
+- **⚠️ It does NOT fold genuinely different spellings, and must not.**
+  "Dongargaon" on an old bill now appears beside the curated "Dongergaon".
+  Merging on fuzzy similarity is exactly the machinery deleted when customers
+  became a table — it guesses, and a wrong guess files a delivery against the
+  wrong village. Curating the list stays a human job.
+- Loaded on focus and refreshed after a save, not on every keystroke — a database
+  round trip inside the typing loop, for two dozen strings, buys nothing.
+- 13 tests. Verified on device: typing `moi` offers **Moira** and `chand` offers
+  **Ambachandan** (curated) and **Chandrakona** (from a bill) together.
+
+### The Ledger is two columns — bills left, payments right ✅
+
+The shop's words: the two "look almost similar". They were the same card in the
+same shape, told apart by an icon and a small caption.
+
+- **Still ONE chronological list.** The sequence — billed, part paid, billed
+  again — IS the ledger. Two independently scrolling lists would let a payment
+  sit visually beside a bill it had nothing to do with. So a row keeps its place
+  in time and moves sideways; the empty half keeps both columns in step.
+- **The icons went.** Which column a row is in says what the icon said, and half
+  a tablet's width is better spent on the date and the figure.
+- The date now leads both kinds, so the columns read against each other down the
+  page. `BILLS` / `PAYMENTS` headings label the sides — without them the layout
+  is two ragged columns and the reader infers the rule from colour, which is the
+  problem this was meant to fix, moved rather than solved.

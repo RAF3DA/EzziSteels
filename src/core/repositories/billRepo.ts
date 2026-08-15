@@ -35,6 +35,27 @@ function normaliseLocation(value: string | null | undefined): string | null {
   return trimmed === '' ? null : trimmed;
 }
 
+/**
+ * Every place this shop has actually delivered to.
+ *
+ * The fixed `DELIVERY_LOCATIONS` list cannot be the whole answer: the field
+ * accepts anything typed, so a village the shop starts covering would have to be
+ * retyped in full on every bill until someone shipped a new APK. Reading the
+ * places off the bills means using one is what remembers it.
+ *
+ * ⚠️ NO `status` FILTER, and it is neither an analytics nor a balance query — it
+ * is a vocabulary. Archiving the invoice does not un-deliver the goods, and a
+ * place the shop has been to is still a place it can go.
+ */
+export async function listUsedLocations(db: DB = getDb()): Promise<string[]> {
+  const result = await db.execute(
+    `SELECT DISTINCT location FROM bills
+      WHERE location IS NOT NULL AND TRIM(location) != ''
+      ORDER BY location COLLATE NOCASE ASC`,
+  );
+  return result.rows.map(row => String(row.location).trim()).filter(place => place !== '');
+}
+
 export async function getBill(id: string, db: DB = getDb()): Promise<BillWithItems | null> {
   const billResult = await db.execute('SELECT * FROM bills WHERE id = ? LIMIT 1', [id]);
   if (billResult.rows.length === 0) return null;

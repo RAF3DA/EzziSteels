@@ -13,5 +13,5 @@
 // they already had. Settings → About names the build so that question has an
 // answer on the tablet itself, without a cable.
 
-export const APP_VERSION = '2.6';
-export const APP_BUILD = 8;
+export const APP_VERSION = '2.8';
+export const APP_BUILD = 10;

@@ -23,6 +23,8 @@ import type { Customer } from '../../core/models/types';
 import { normalizeCustomerName } from '../../core/models/customerName';
 
 import { DELIVERY_LOCATIONS, typesForMode } from '../../core/config/rates';
+import { matchLocations, mergeLocations } from '../../core/services/deliveryLocations';
+import { listUsedLocations } from '../../core/repositories/billRepo';
 import { formatMoney, parseMoney, type Paise } from '../../core/models/money';
 import type { BillMode } from '../../core/models/types';
 import { feedback } from '../../core/services/feedback';
@@ -147,12 +149,42 @@ export default function BillingScreen() {
   const [pickedCustomerId, setPickedCustomerId] = useState<string | null>(null);
   /** The same, for the delivery location list. */
   const [locationPicked, setLocationPicked] = useState(true);
+  /**
+   * The curated list plus every place already written on a bill.
+   *
+   * Loaded once per visit rather than watched: a place becomes available to the
+   * NEXT bill, and re-querying on every keystroke would put a database round
+   * trip inside the typing loop for a list of two dozen strings.
+   */
+  const [knownLocations, setKnownLocations] = useState<string[]>(() => [...DELIVERY_LOCATIONS]);
   // Kept as text so a half-typed "12." survives; the draft holds the parsed value.
   const [freightText, setFreightText] = useState('');
   const [oldBalanceText, setOldBalanceText] = useState('');
   const [askSaveAfterPrint, setAskSaveAfterPrint] = useState(false);
   const [saved, setSaved] = useState<{ name: string; amount: Paise; edited: boolean } | null>(null);
   const [busy, setBusy] = useState<null | 'save' | 'print' | 'share'>(null);
+
+  /**
+   * Rebuild the offered places from the curated list plus the bills on file.
+   *
+   * Never throws: a failure here costs a suggestion, and the curated list is
+   * still in state, so the field carries on working exactly as it did before
+   * this feature existed.
+   */
+  const refreshLocations = useCallback(async () => {
+    try {
+      const used = await listUsedLocations();
+      setKnownLocations(mergeLocations(DELIVERY_LOCATIONS, used));
+    } catch (err) {
+      console.warn('[billing] could not load used locations:', err);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      void refreshLocations();
+    }, [refreshLocations]),
+  );
 
   /**
    * Look up existing customers as the name is typed.
@@ -237,19 +269,13 @@ export default function BillingScreen() {
    * long, so there is nothing to bury, and "mhow" should find "Naya Mhow".
    */
   const locationMatches = useMemo(() => {
-    const typed = draft.location.trim().toLowerCase();
-    // Nothing until a letter is typed. Offering all 23 the moment the field is
-    // focused put a slab of village names between Freight and the bill total on
-    // every bill, including the counter sales that have no delivery at all. One
-    // letter is enough to cut it to a few.
-    if (locationPicked || typed === '') return [];
-    const matches = DELIVERY_LOCATIONS.filter(place => place.toLowerCase().includes(typed));
-    // Drop an exact hit — it is already in the box, so the row would do nothing.
-    // Capped, because the list is two dozen places now: focusing an empty field
-    // would otherwise push a card of every village between Freight and the bill
-    // total. Typing one letter narrows it well inside the cap.
-    return matches.filter(place => place.toLowerCase() !== typed).slice(0, LOCATION_SUGGESTIONS);
-  }, [draft.location, locationPicked]);
+    // Nothing until a letter is typed, and nothing once a place has been picked.
+    // Offering the whole list the moment the field is focused put a slab of
+    // village names between Freight and the bill total on every bill, including
+    // the counter sales that have no delivery at all.
+    if (locationPicked) return [];
+    return matchLocations(knownLocations, draft.location, LOCATION_SUGGESTIONS);
+  }, [draft.location, locationPicked, knownLocations]);
   const { totals } = draft;
 
   const invoiceData = useCallback(
@@ -392,6 +418,10 @@ export default function BillingScreen() {
       });
 
       feedback.billSaved();
+      // A place used on this bill is offered on the next one. Deliberately not
+      // awaited — the bill is saved either way, and a failure here costs a
+      // suggestion, not data.
+      void refreshLocations();
       setSaved({ name: draft.customerName.trim(), amount: totals.grandTotal, edited: draft.editingBillId !== null });
     } catch (err) {
       console.warn('[billing] save failed:', err);
@@ -400,7 +430,7 @@ export default function BillingScreen() {
     } finally {
       setBusy(null);
     }
-  }, [draft, invoiceData, readyToIssue, totals]);
+  }, [draft, invoiceData, readyToIssue, totals, refreshLocations]);
 
   /**
    * Lend Save to the raised tab-bar button while this screen is focused.
@@ -796,15 +826,19 @@ export default function BillingScreen() {
           bill to serve the minority that are delivered.
         */}
         {/*
-          A fixed list, not free text.
+          A suggested list, not free text — but the list GROWS.
 
-          Typed by hand this became "Mhow", "mhow" and "MHOW" — three
-          destinations on the Vehicle screen for three trips to one place. The
-          same argument that made customers a table rather than a name string.
+          Typed unaided this became "Mhow", "mhow" and "MHOW": three destinations
+          on the Vehicle screen for three trips to one place, the same argument
+          that made customers a table rather than a name string. So the curated
+          DELIVERY_LOCATIONS spelling always wins a collision.
 
-          Still optional: most counter sales are carried away by the customer,
-          and tapping the chosen place again clears it. Add new places to
-          DELIVERY_LOCATIONS in config/rates.ts.
+          But the curated list alone meant a village the shop had started
+          covering had to be retyped in full on every bill until someone shipped
+          a new APK. Anything typed and saved joins the list for the next bill —
+          see `mergeLocations`. Using a place is what remembers it.
+
+          Still optional: most counter sales are carried away by the customer.
         */}
         <TextField
           label="Delivery location · जगह"

@@ -627,6 +627,27 @@ export default function LedgerScreen() {
                 </AppText>
               </View>
             )}
+
+            {/*
+              Which side is which. Without these the layout is just two ragged
+              columns and the reader has to infer the rule from the colours —
+              which is the problem this was meant to fix, moved rather than
+              solved. Hidden when there is nothing to label.
+            */}
+            {entries.length > 0 ? (
+              <View style={styles.columnHeadings}>
+                <View style={styles.columnHeading}>
+                  <AppText variant="overline" tone="muted">
+                    Bills
+                  </AppText>
+                </View>
+                <View style={styles.columnHeadingRight}>
+                  <AppText variant="overline" tone="muted">
+                    Payments
+                  </AppText>
+                </View>
+              </View>
+            ) : null}
           </Section>
         }
         ListEmptyComponent={
@@ -637,7 +658,15 @@ export default function LedgerScreen() {
           />
         }
         renderItem={({ item, index }) => (
-          <Card padded={false} style={index > 0 ? styles.rowSpacing : undefined}>
+          <View style={[styles.entryRow, index > 0 ? styles.rowSpacing : undefined]}>
+            {/*
+              The empty half. A payment gets a blank left column and a bill a
+              blank right one, so every row is the same height on both sides and
+              the two columns stay in step down the page.
+            */}
+            {item.kind === 'bill' ? null : <View style={styles.entrySide} />}
+            <View style={styles.entrySide}>
+          <Card padded={false}>
             {/*
               ⚠️ No SwipeRow while selecting — see the note on the Bills list. A
               swipe that deletes one row while five others are ticked cannot be
@@ -648,17 +677,14 @@ export default function LedgerScreen() {
                 icon={
                   selectedKeys.has(entryKey(item)) ? 'checkbox-marked' : 'checkbox-blank-outline'
                 }
-                title={
-                  item.kind === 'bill'
-                    ? `Bill · ${displayDate(item.date)}`
-                    : item.payment.direction === 'received'
-                      ? 'Payment received'
-                      : 'Paid out'
-                }
+                title={displayDate(item.date)}
+                titleBold
                 subtitle={
                   item.kind === 'bill'
                     ? item.bill.mode.toUpperCase()
-                    : `${displayDate(item.date)}${item.payment.note === null ? '' : ` · ${item.payment.note}`}`
+                    : item.payment.direction === 'received'
+                      ? item.payment.note ?? undefined
+                      : `Paid out${item.payment.note === null ? '' : ` · ${item.payment.note}`}`
                 }
                 amount={item.kind === 'bill' ? item.bill.grandTotal : item.payment.amount}
                 amountTone={item.kind === 'bill' ? undefined : 'paid'}
@@ -688,9 +714,14 @@ export default function LedgerScreen() {
                   tone: 'danger',
                   onPress: () => setRemovingBill(item.bill),
                 }}>
+              {/*
+                No icon, and no "Bill ·" prefix. Which column the row is in says
+                both, and at half a tablet's width the space buys the date and
+                the figure room to sit on one line each.
+              */}
               <ListRow
-                icon="file-document-outline"
-                title={`Bill · ${displayDate(item.date)}`}
+                title={displayDate(item.date)}
+                titleBold
                 subtitle={item.bill.mode.toUpperCase()}
                 amount={item.bill.grandTotal}
                 amountCaption="Billed"
@@ -707,10 +738,26 @@ export default function LedgerScreen() {
                   tone: 'danger',
                   onPress: () => setRemoving(item.payment),
                 }}>
+              {/*
+                The DATE leads here too, so the two columns read against each
+                other down the page. Direction moves into the subtitle: "paid
+                out" is rare enough that it does not deserve the headline, but
+                it changes the sign of the row so it cannot be dropped.
+              */}
               <ListRow
-                icon={item.payment.direction === 'received' ? 'cash-check' : 'cash-refund'}
-                title={item.payment.direction === 'received' ? 'Payment received' : 'Paid out'}
-                subtitle={`${displayDate(item.date)}${item.payment.note === null ? '' : ` · ${item.payment.note}`}`}
+                title={displayDate(item.date)}
+                titleBold
+                /*
+                  No fallback text for an ordinary received payment — the
+                  amount's own caption already reads "Received", and saying it
+                  twice on one row is noise. Only a note, or the unusual
+                  direction, earns the line.
+                */
+                subtitle={
+                  item.payment.direction === 'received'
+                    ? item.payment.note ?? undefined
+                    : `Paid out${item.payment.note === null ? '' : ` · ${item.payment.note}`}`
+                }
                 amount={item.payment.amount}
                 amountTone="paid"
                 amountCaption={item.payment.direction === 'received' ? 'Received' : 'Out'}
@@ -722,6 +769,9 @@ export default function LedgerScreen() {
             )
             )}
           </Card>
+            </View>
+            {item.kind === 'bill' ? <View style={styles.entrySide} /> : null}
+          </View>
         )}
       />
 
@@ -824,4 +874,24 @@ const styles = StyleSheet.create({
   list: { padding: spacing.base, paddingBottom: spacing.xxl },
   listHeader: { marginTop: 0 },
   rowSpacing: { marginTop: spacing.sm },
+
+  /*
+    Two columns, bills left and payments right.
+
+    The shop's words were that the two "look almost similar" — and they did: the
+    same card, the same shape, distinguished only by an icon and a small caption.
+    On a statement you are reading down for one thing at a time ("what did I bill
+    them?" or "what have they paid?"), and colour alone was doing too much work.
+
+    ⚠️ It stays ONE chronological list rather than two independent ones. The
+    sequence — billed, part paid, billed again — IS the ledger, and two lists
+    scrolling separately would let a payment sit visually beside a bill it had
+    nothing to do with. So the row keeps its place in time and moves sideways.
+  */
+  entryRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
+  /* Half each, so the two columns line up regardless of what is in them. */
+  entrySide: { flex: 1 },
+  columnHeadings: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md },
+  columnHeading: { flex: 1 },
+  columnHeadingRight: { flex: 1, alignItems: 'flex-end' },
 });
