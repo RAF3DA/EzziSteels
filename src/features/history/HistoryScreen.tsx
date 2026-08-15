@@ -19,6 +19,7 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 
 import { formatMoney, subtractMoney, type Paise } from '../../core/models/money';
 import { feedback } from '../../core/services/feedback';
+import { settleBills } from '../../core/services/settlement';
 import {
   archiveBills,
   deleteBill,
@@ -104,6 +105,18 @@ export function BillsView() {
   const query = useDebounced(search);
   const [showArchived, setShowArchived] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  /**
+   * Bulk selection.
+   *
+   * `selecting` is separate from "the set is non-empty" so that clearing the last
+   * tick keeps the mode open — otherwise unticking your only mistake throws you
+   * out of selection and you start again. Leaving is an explicit Cancel.
+   */
+  const [selecting, setSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set());
+  const [bulkPaying, setBulkPaying] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
 
   const [actioning, setActioning] = useState<BillWithCustomer | null>(null);
   const [archiving, setArchiving] = useState<BillWithCustomer | null>(null);
@@ -353,6 +366,45 @@ export function BillsView() {
     }
   }, [archiving, load]);
 
+  const selectedBills = useMemo(
+    () => bills.filter(bill => selectedIds.has(bill.id)),
+    [bills, selectedIds],
+  );
+
+  /** The figure on the bulk bar. The bills' own totals — what paying would ATTEMPT. */
+  const selectedTotal = useMemo(
+    () => selectedBills.reduce<number>((sum, bill) => sum + bill.grandTotal, 0) as Paise,
+    [selectedBills],
+  );
+
+  const toggleSelected = useCallback((id: string) => {
+    setSelectedIds(current => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  /** Long-press starts selection with that row already ticked. */
+  const beginSelection = useCallback((id: string) => {
+    setSelecting(true);
+    setSelectedIds(new Set([id]));
+    feedback.itemAdded();
+  }, []);
+
+  const endSelection = useCallback(() => {
+    setSelecting(false);
+    setSelectedIds(new Set());
+  }, []);
+
+  /** Select-all covers only what is ON SCREEN — the search and archive filters apply. */
+  const toggleSelectAll = useCallback(() => {
+    setSelectedIds(current =>
+      current.size === bills.length ? new Set() : new Set(bills.map(bill => bill.id)),
+    );
+  }, [bills]);
+
   /**
    * "Paid" — record the money for this bill as received.
    *
@@ -565,6 +617,96 @@ export function BillsView() {
     }
   }, [paidBills, load]);
 
+  /**
+   * Pay every selected bill.
+   *
+   * Goes through the SAME `settleBills` the single-bill paths use, so the cap
+   * and the ordering are not reimplemented here — it walks the selection one at
+   * a time, re-reading the balance each time, which is what stops six bills for
+   * one customer summing past what that customer actually owes.
+   *
+   * Queued behind `payQueue` like every other write, so a bulk action and a
+   * swipe still in flight cannot interleave.
+   */
+  const confirmBulkPay = useCallback(async () => {
+    const chosen = selectedBills;
+    setBulkPaying(false);
+    if (chosen.length === 0) return;
+
+    setBusy(true);
+    try {
+      payQueue.current = payQueue.current.then(async () => {
+        const result = await settleBills(chosen);
+
+        if (result.settled.length === 0) {
+          feedback.rejected();
+          Alert.alert(
+            'Nothing to record',
+            'Those customers do not owe anything, so no payment was recorded.',
+          );
+          return;
+        }
+
+        feedback.paidInFull();
+        // Same undo the swipes offer, holding every payment written — see the
+        // note on `undoPaid`. billTotal is what was ATTEMPTED, so the bar can
+        // explain a cap the same way a single payment does.
+        setUndoPaid({
+          paymentIds: result.paymentIds,
+          amount: result.total,
+          billTotal: chosen.reduce<number>((sum, bill) => sum + bill.grandTotal, 0) as Paise,
+        });
+        endSelection();
+        await load();
+
+        // Said plainly rather than left to be noticed: some of what was ticked
+        // was already settled, so fewer payments were written than rows chosen.
+        if (result.alreadySettled.length > 0) {
+          Alert.alert(
+            'Some were already settled',
+            `${result.settled.length} payment${result.settled.length === 1 ? '' : 's'} recorded. ` +
+              `${result.alreadySettled.length} bill${result.alreadySettled.length === 1 ? '' : 's'} ` +
+              'belonged to customers who owed nothing, so nothing was recorded for those.',
+          );
+        }
+      });
+      await payQueue.current;
+    } catch (err) {
+      console.warn('[history] bulk pay failed:', err);
+      feedback.rejected();
+      Alert.alert('Could not record', 'Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  }, [selectedBills, load, endSelection]);
+
+  /**
+   * Delete every selected bill.
+   *
+   * No undo — a bill carries its items, labour and freight, and there is nothing
+   * to put back. That is why this one asks and the full-swipe payment does not.
+   */
+  const confirmBulkDelete = useCallback(async () => {
+    const chosen = selectedBills;
+    setBulkDeleting(false);
+    if (chosen.length === 0) return;
+
+    setBusy(true);
+    try {
+      for (const bill of chosen) await deleteBill(bill.id);
+      feedback.deleted();
+      endSelection();
+      await load();
+    } catch (err) {
+      console.warn('[history] bulk delete failed:', err);
+      feedback.rejected();
+      Alert.alert('Could not delete', 'Some bills may not have been deleted. Please try again.');
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  }, [selectedBills, load, endSelection]);
+
   const confirmDelete = useCallback(async () => {
     if (deleting === null) return;
     const bill = deleting;
@@ -611,25 +753,80 @@ export function BillsView() {
           onTrailingPress={() => setSearch('')}
         />
 
-        <View style={styles.toolbar}>
-          <Button
-            label={showArchived ? 'Hide archived' : 'Show archived'}
-            icon={showArchived ? 'eye-off-outline' : 'archive-outline'}
-            variant={showArchived ? 'primary' : 'secondary'}
-            size="medium"
-            fullWidth={false}
-            onPress={() => setShowArchived(current => !current)}
-          />
-          <Button
-            label="Archive paid"
-            icon="check-all"
-            variant="secondary"
-            size="medium"
-            fullWidth={false}
-            disabled={busy}
-            onPress={startArchivePaid}
-          />
-        </View>
+        {/*
+          In selection mode the ordinary toolbar is REPLACED rather than added
+          to. Show archived / Archive paid act on the whole list, so leaving them
+          beside "Pay 4 · ₹1,20,000" would put two different scopes in one row and
+          invite the shop to read the wrong one.
+        */}
+        {selecting ? (
+          <View style={styles.toolbar}>
+            <Button
+              label={selectedIds.size === bills.length && bills.length > 0 ? 'Select none' : 'Select all'}
+              icon="checkbox-multiple-marked-outline"
+              variant="secondary"
+              size="medium"
+              fullWidth={false}
+              disabled={busy || bills.length === 0}
+              onPress={toggleSelectAll}
+            />
+            <Button
+              label={`Pay${selectedIds.size > 0 ? ` · ${formatMoney(selectedTotal)}` : ''}`}
+              icon="cash-check"
+              variant="success"
+              size="medium"
+              fullWidth={false}
+              disabled={busy || selectedIds.size === 0}
+              onPress={() => setBulkPaying(true)}
+            />
+            <Button
+              label="Delete"
+              icon="delete-outline"
+              variant="secondary"
+              size="medium"
+              fullWidth={false}
+              disabled={busy || selectedIds.size === 0}
+              onPress={() => setBulkDeleting(true)}
+            />
+            <Button
+              label="Cancel"
+              icon="close"
+              variant="secondary"
+              size="medium"
+              fullWidth={false}
+              disabled={busy}
+              onPress={endSelection}
+            />
+          </View>
+        ) : (
+          <View style={styles.toolbar}>
+            <Button
+              label="Select"
+              icon="checkbox-multiple-outline"
+              variant="secondary"
+              size="medium"
+              fullWidth={false}
+              onPress={() => setSelecting(true)}
+            />
+            <Button
+              label={showArchived ? 'Hide archived' : 'Show archived'}
+              icon={showArchived ? 'eye-off-outline' : 'archive-outline'}
+              variant={showArchived ? 'primary' : 'secondary'}
+              size="medium"
+              fullWidth={false}
+              onPress={() => setShowArchived(current => !current)}
+            />
+            <Button
+              label="Archive paid"
+              icon="check-all"
+              variant="secondary"
+              size="medium"
+              fullWidth={false}
+              disabled={busy}
+              onPress={startArchivePaid}
+            />
+          </View>
+        )}
       </View>
 
       <FlatList
@@ -660,6 +857,36 @@ export function BillsView() {
             enabled={index < MAX_STAGGER_INDEX}>
           <View style={styles.row}>
             {/*
+              ⚠️ In selection mode the row is NOT wrapped in a SwipeRow.
+
+              A swipe that pays or deletes one bill while four others are ticked
+              is genuinely ambiguous — the shop cannot tell which scope acted —
+              and the two gestures fight for the same horizontal drag. So while
+              selecting, a row does exactly one thing: tick or untick.
+            */}
+            {selecting ? (
+              <ListRow
+                icon={selectedIds.has(item.id) ? 'checkbox-marked' : 'checkbox-blank-outline'}
+                title={item.customerName}
+                titleBold
+                subtitle={`${item.mode.toUpperCase()}${item.ownVehicle ? ' · own vehicle' : ''}`}
+                amount={item.grandTotal}
+                amountTone={
+                  item.status === 'archived' ? 'muted' : isPaid(item) ? 'paid' : 'due'
+                }
+                amountCaption={displayDate(item.billDate)}
+                badge={
+                  item.status === 'archived'
+                    ? { label: 'Archived', tone: 'neutral' }
+                    : isPaid(item)
+                      ? { label: 'Paid', tone: 'paid' }
+                      : undefined
+                }
+                onPress={() => toggleSelected(item.id)}
+                showChevron={false}
+              />
+            ) : (
+            /*
               Swipe right to mark paid, left to delete. Editing moved to the tap
               sheet: taking money is the thing that happens fifty times a day and
               deserves the gesture, while editing a saved bill is a correction.
@@ -671,7 +898,7 @@ export function BillsView() {
               the customer owes less than the bill. A FULL swipe commits straight
               away and offers an undo instead. Fast when you are sure, careful
               when you are not, from the same gesture.
-            */}
+            */
             <SwipeRow
               leftAction={{
                 label: 'Paid',
@@ -712,9 +939,13 @@ export function BillsView() {
                       : undefined
                 }
                 onPress={() => setActioning(item)}
+                // Long-press is the other way in, and it is the one Android
+                // users already know. It starts selection with this row ticked.
+                onLongPress={() => beginSelection(item.id)}
                 showChevron={false}
               />
             </SwipeRow>
+            )}
           </View>
           </Appear>
         )}
@@ -858,6 +1089,35 @@ export function BillsView() {
         destructive
         onConfirm={confirmDelete}
         onCancel={() => setDeleting(null)}
+      />
+
+      {/*
+        Bulk pay asks, where the full swipe does not.
+
+        The swipe is one bill and its undo names the figure; this can be twenty
+        across several customers, and the total is worth reading before it is
+        committed. It also says up front that each bill is capped at what its
+        customer still owes, because the recorded total will often be LESS than
+        the figure on the button and that difference must not look like a fault.
+      */}
+      <ConfirmSheet
+        visible={bulkPaying}
+        title={`Record ${selectedIds.size} bill${selectedIds.size === 1 ? '' : 's'} as paid?`}
+        message={`Up to ${formatMoney(selectedTotal)} will be recorded as received. Each bill is capped at what that customer still owes, so the total recorded may be less. You can undo this straight afterwards.`}
+        confirmLabel="Record payments"
+        icon="cash-check"
+        onConfirm={confirmBulkPay}
+        onCancel={() => setBulkPaying(false)}
+      />
+
+      <ConfirmSheet
+        visible={bulkDeleting}
+        title={`Delete ${selectedIds.size} bill${selectedIds.size === 1 ? '' : 's'}?`}
+        message={`${formatMoney(selectedTotal)} of billing will be removed permanently, along with every item on those bills. Your sales figures will change. This cannot be undone. Payments already recorded are not deleted.`}
+        confirmLabel="Delete"
+        destructive
+        onConfirm={confirmBulkDelete}
+        onCancel={() => setBulkDeleting(false)}
       />
     </>
   );

@@ -19,6 +19,7 @@ import { deleteBill, listBillsForCustomer } from '../../core/repositories/billRe
 import { findCustomerByName, getCustomerBalance } from '../../core/repositories/customerRepo';
 import { deletePayment, listPayments, recordPayment } from '../../core/repositories/paymentRepo';
 import { feedback } from '../../core/services/feedback';
+import { settleBills } from '../../core/services/settlement';
 import { generatePdfFromHtml, printInvoice, shareText } from '../../core/services/invoice';
 import { followUpMessage, renderStatementHtml, type StatementRow } from '../../core/services/statement';
 import {
@@ -75,6 +76,19 @@ export default function LedgerScreen() {
   const [removing, setRemoving] = useState<Payment | null>(null);
   /** A bill swiped away on this screen, awaiting confirmation. */
   const [removingBill, setRemovingBill] = useState<Bill | null>(null);
+
+  /**
+   * Bulk selection over BOTH row kinds.
+   *
+   * Keys are `${kind}-${id}` — the entry key, not the row id — because a bill
+   * and a payment could in principle share an id, and a selection that silently
+   * paired the wrong two rows would delete the wrong money.
+   */
+  const [selecting, setSelecting] = useState(false);
+  const [selectedKeys, setSelectedKeys] = useState<ReadonlySet<string>>(new Set());
+  const [bulkPaying, setBulkPaying] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [busySelection, setBusySelection] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -147,12 +161,34 @@ export default function LedgerScreen() {
     setSettleBill(null);
 
     try {
-      await recordPayment({
-        customerId: balance.customer.id,
-        amount: bill.grandTotal,
-        direction: 'received',
-        note: `Bill ${bill.billDate}`,
-      });
+      /*
+       * 🐞 This used to record `bill.grandTotal` outright, uncapped and with no
+       * billId. Two faults in one line: settling a bill the customer had already
+       * part-paid pushed the account into CREDIT — money the shop owes BACK —
+       * and the untagged payment meant the Bills screen could not show that
+       * particular bill as paid. The Bills screen had always capped and tagged;
+       * these two screens had simply drifted. Both now go through `settleBills`,
+       * which is the one place the rule lives.
+       */
+      const result = await settleBills([
+        {
+          id: bill.id,
+          customerId: balance.customer.id,
+          customerName: balance.customer.name,
+          grandTotal: bill.grandTotal,
+          billDate: bill.billDate,
+        },
+      ]);
+
+      if (result.settled.length === 0) {
+        feedback.rejected();
+        Alert.alert(
+          'Already settled',
+          `${balance.customer.name} does not owe anything, so there is nothing to record.`,
+        );
+        return;
+      }
+
       feedback.paymentRecorded();
       await load();
     } catch (err) {
@@ -202,6 +238,141 @@ export default function LedgerScreen() {
       Alert.alert('Could not remove', 'The bill was not deleted. Please try again.');
     }
   }, [removingBill, load]);
+
+  // ── Bulk selection ────────────────────────────────────────────────────────
+
+  const entryKey = useCallback((entry: Entry) => `${entry.kind}-${entry.id}`, []);
+
+  const selectedEntries = useMemo(
+    () => entries.filter(entry => selectedKeys.has(`${entry.kind}-${entry.id}`)),
+    [entries, selectedKeys],
+  );
+
+  const selectedBills = useMemo(
+    () => selectedEntries.filter((e): e is Extract<Entry, { kind: 'bill' }> => e.kind === 'bill'),
+    [selectedEntries],
+  );
+  const selectedPayments = useMemo(
+    () => selectedEntries.filter((e): e is Extract<Entry, { kind: 'payment' }> => e.kind === 'payment'),
+    [selectedEntries],
+  );
+
+  /** Only bills can be paid, so the Pay button is worth what the BILLS come to. */
+  const selectedBillTotal = useMemo(
+    () => selectedBills.reduce<number>((sum, e) => sum + e.bill.grandTotal, 0) as Paise,
+    [selectedBills],
+  );
+
+  const toggleSelected = useCallback((key: string) => {
+    setSelectedKeys(current => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const beginSelection = useCallback((key: string) => {
+    setSelecting(true);
+    setSelectedKeys(new Set([key]));
+    feedback.itemAdded();
+  }, []);
+
+  const endSelection = useCallback(() => {
+    setSelecting(false);
+    setSelectedKeys(new Set());
+  }, []);
+
+  const toggleSelectAll = useCallback(() => {
+    setSelectedKeys(current =>
+      current.size === entries.length
+        ? new Set()
+        : new Set(entries.map(entry => `${entry.kind}-${entry.id}`)),
+    );
+  }, [entries]);
+
+  /** Pay every selected BILL, through the same capped, sequential rule. */
+  const confirmBulkPay = useCallback(async () => {
+    const chosen = selectedBills;
+    setBulkPaying(false);
+    if (chosen.length === 0 || balance === null) return;
+
+    setBusySelection(true);
+    try {
+      const result = await settleBills(
+        chosen.map(e => ({
+          id: e.bill.id,
+          customerId: balance.customer.id,
+          customerName: balance.customer.name,
+          grandTotal: e.bill.grandTotal,
+          billDate: e.bill.billDate,
+        })),
+      );
+
+      if (result.settled.length === 0) {
+        feedback.rejected();
+        Alert.alert(
+          'Nothing to record',
+          `${balance.customer.name} does not owe anything, so no payment was recorded.`,
+        );
+        return;
+      }
+
+      feedback.paymentRecorded();
+      endSelection();
+      await load();
+
+      // Said plainly. Ticking two bills worth ₹1,00,300 against an account that
+      // owes ₹29,100 records ₹29,100 — correct, but the gap between the button
+      // and the result has to be explained or it reads as money going missing.
+      if (result.alreadySettled.length > 0) {
+        Alert.alert(
+          'Account cleared',
+          `${formatMoney(result.total)} recorded. That settles the account, so ` +
+            `${result.alreadySettled.length} of the bill${result.alreadySettled.length === 1 ? '' : 's'} ` +
+            'you picked needed nothing recorded against them.',
+        );
+      }
+    } catch (err) {
+      console.warn('[ledger] bulk pay failed:', err);
+      feedback.rejected();
+      Alert.alert('Could not record', 'Please try again.');
+    } finally {
+      setBusySelection(false);
+    }
+  }, [selectedBills, balance, load, endSelection]);
+
+  /**
+   * Delete every selected row, bills and payments alike.
+   *
+   * Payments go first. Deleting a bill changes what the account owes, and doing
+   * the payments afterwards would mean each one is removed against a balance
+   * that has already moved — the figures the shop sees mid-operation would be
+   * transient nonsense. Neither order is wrong for the FINAL balance, since
+   * nothing here is capped, but one of them is easier to reason about.
+   */
+  const confirmBulkDelete = useCallback(async () => {
+    const payments = selectedPayments;
+    const bills = selectedBills;
+    setBulkDeleting(false);
+    if (payments.length === 0 && bills.length === 0) return;
+
+    setBusySelection(true);
+    try {
+      for (const entry of payments) await deletePayment(entry.payment.id);
+      for (const entry of bills) await deleteBill(entry.bill.id);
+      feedback.deleted();
+      endSelection();
+      await load();
+    } catch (err) {
+      console.warn('[ledger] bulk delete failed:', err);
+      feedback.rejected();
+      Alert.alert('Could not delete', 'Some rows may not have been removed. Please try again.');
+      await load();
+    } finally {
+      setBusySelection(false);
+    }
+  }, [selectedPayments, selectedBills, load, endSelection]);
 
   const buildStatement = useCallback(() => {
     if (balance === null) return null;
@@ -390,11 +561,72 @@ export default function LedgerScreen() {
         contentContainerStyle={styles.list}
         ListHeaderComponent={
           <Section title="Bills & payments" style={styles.listHeader}>
-            {/* The gesture is invisible otherwise — the same reason the Vehicle
-                screen had to say so about its trips. */}
-            <AppText variant="caption" tone="muted">
-              Swipe a row left to delete it.
-            </AppText>
+            {selecting ? (
+              <View style={styles.selectBar}>
+                <Button
+                  label={
+                    selectedKeys.size === entries.length && entries.length > 0
+                      ? 'Select none'
+                      : 'Select all'
+                  }
+                  icon="checkbox-multiple-marked-outline"
+                  variant="secondary"
+                  size="medium"
+                  fullWidth={false}
+                  disabled={busySelection || entries.length === 0}
+                  onPress={toggleSelectAll}
+                />
+                {/* Only bills can be paid, so this hides rather than sits
+                    disabled when the selection is payments alone — a control
+                    that can never apply to what is ticked is just noise. */}
+                {selectedBills.length > 0 ? (
+                  <Button
+                    label={`Pay · ${formatMoney(selectedBillTotal)}`}
+                    icon="cash-check"
+                    variant="success"
+                    size="medium"
+                    fullWidth={false}
+                    disabled={busySelection}
+                    onPress={() => setBulkPaying(true)}
+                  />
+                ) : null}
+                <Button
+                  label="Delete"
+                  icon="delete-outline"
+                  variant="secondary"
+                  size="medium"
+                  fullWidth={false}
+                  disabled={busySelection || selectedKeys.size === 0}
+                  onPress={() => setBulkDeleting(true)}
+                />
+                <Button
+                  label="Cancel"
+                  icon="close"
+                  variant="secondary"
+                  size="medium"
+                  fullWidth={false}
+                  disabled={busySelection}
+                  onPress={endSelection}
+                />
+              </View>
+            ) : (
+              <View style={styles.selectBar}>
+                <Button
+                  label="Select"
+                  icon="checkbox-multiple-outline"
+                  variant="secondary"
+                  size="medium"
+                  fullWidth={false}
+                  disabled={entries.length === 0}
+                  onPress={() => setSelecting(true)}
+                />
+                {/* The gesture is invisible otherwise — the same reason the
+                    Vehicle screen had to say so about its trips. */}
+                <AppText variant="caption" tone="muted">
+                  Or swipe a row left to delete it.
+                </AppText>
+              </View>
+            )}
           </Section>
         }
         ListEmptyComponent={
@@ -407,13 +639,48 @@ export default function LedgerScreen() {
         renderItem={({ item, index }) => (
           <Card padded={false} style={index > 0 ? styles.rowSpacing : undefined}>
             {/*
+              ⚠️ No SwipeRow while selecting — see the note on the Bills list. A
+              swipe that deletes one row while five others are ticked cannot be
+              read unambiguously, and both gestures want the same drag.
+            */}
+            {selecting ? (
+              <ListRow
+                icon={
+                  selectedKeys.has(entryKey(item)) ? 'checkbox-marked' : 'checkbox-blank-outline'
+                }
+                title={
+                  item.kind === 'bill'
+                    ? `Bill · ${displayDate(item.date)}`
+                    : item.payment.direction === 'received'
+                      ? 'Payment received'
+                      : 'Paid out'
+                }
+                subtitle={
+                  item.kind === 'bill'
+                    ? item.bill.mode.toUpperCase()
+                    : `${displayDate(item.date)}${item.payment.note === null ? '' : ` · ${item.payment.note}`}`
+                }
+                amount={item.kind === 'bill' ? item.bill.grandTotal : item.payment.amount}
+                amountTone={item.kind === 'bill' ? undefined : 'paid'}
+                amountCaption={
+                  item.kind === 'bill'
+                    ? 'Billed'
+                    : item.payment.direction === 'received'
+                      ? 'Received'
+                      : 'Out'
+                }
+                onPress={() => toggleSelected(entryKey(item))}
+                showChevron={false}
+              />
+            ) : (
+            /*
               Swipe left to delete, the same gesture and the same side as the
               Bills list — a shop that has learned it there should not have to
               learn something else here. Tapping still opens what it always did
               (settle the bill, or remove the payment), so nothing is
               gesture-only.
-            */}
-            {item.kind === 'bill' ? (
+            */
+            item.kind === 'bill' ? (
               <SwipeRow
                 rightAction={{
                   label: 'Delete',
@@ -429,6 +696,7 @@ export default function LedgerScreen() {
                 amountCaption="Billed"
                 showChevron={false}
                 onPress={() => setSettleBill(item.bill)}
+                onLongPress={() => beginSelection(entryKey(item))}
               />
               </SwipeRow>
             ) : (
@@ -448,8 +716,10 @@ export default function LedgerScreen() {
                 amountCaption={item.payment.direction === 'received' ? 'Received' : 'Out'}
                 showChevron={false}
                 onPress={() => setRemoving(item.payment)}
+                onLongPress={() => beginSelection(entryKey(item))}
               />
               </SwipeRow>
+            )
             )}
           </Card>
         )}
@@ -479,6 +749,32 @@ export default function LedgerScreen() {
         icon="cash-check"
         onConfirm={handleSettleBill}
         onCancel={() => setSettleBill(null)}
+      />
+
+      <ConfirmSheet
+        visible={bulkPaying}
+        title={`Record ${selectedBills.length} bill${selectedBills.length === 1 ? '' : 's'} as paid?`}
+        message={`Up to ${formatMoney(selectedBillTotal)} will be recorded as received. Each bill is capped at what is still owed, so the total recorded may be less.`}
+        confirmLabel="Record payments"
+        icon="cash-check"
+        onConfirm={confirmBulkPay}
+        onCancel={() => setBulkPaying(false)}
+      />
+
+      <ConfirmSheet
+        visible={bulkDeleting}
+        title={`Delete ${selectedKeys.size} row${selectedKeys.size === 1 ? '' : 's'}?`}
+        message={
+          `${selectedBills.length} bill${selectedBills.length === 1 ? '' : 's'} and ` +
+          `${selectedPayments.length} payment${selectedPayments.length === 1 ? '' : 's'} ` +
+          'will be removed permanently. Deleting a bill also removes its items and changes your ' +
+          'sales figures; deleting a payment puts that money back on the balance. This cannot be undone.'
+        }
+        confirmLabel="Delete"
+        destructive
+        icon="delete-outline"
+        onConfirm={confirmBulkDelete}
+        onCancel={() => setBulkDeleting(false)}
       />
 
       <ConfirmSheet
@@ -518,6 +814,7 @@ export default function LedgerScreen() {
 }
 
 const styles = StyleSheet.create({
+  selectBar: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.sm },
   header: { paddingHorizontal: spacing.base, gap: spacing.md },
   dueBlock: { gap: spacing.xs },
   dueLabelRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
